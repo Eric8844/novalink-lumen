@@ -164,7 +164,7 @@
                                 Visibility="Collapsed" Tapped="GameStatusChip_Tapped">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Ellipse Width="7" Height="7" Fill="{StaticResource BrushMint}" />
-                                <TextBlock x:Name="GameStatusText" Text="游戏运行中" FontSize="11.5"
+                                <TextBlock x:Name="GameStatusText" Text="实例运行中" FontSize="11.5"
                                            FontWeight="SemiBold" Foreground="{StaticResource BrushMint}" />
                                 <TextBlock x:Name="GameInstanceText" Text="" FontSize="10.5"
                                            Foreground="{StaticResource BrushTextTertiary}" MaxWidth="130"

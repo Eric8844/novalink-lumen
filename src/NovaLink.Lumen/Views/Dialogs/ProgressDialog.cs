@@ -406,16 +406,19 @@ public static class ProgressDialog
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var running = aggregate.Count == 1 && aggregate.Percent >= 100;
         head.Children.Add(new TextBlock
         {
-            Text = "总进度 · " + aggregate.Count + " 个任务", FontSize = 11.5,
+            Text = running ? "实例运行中" : "总进度 · " + aggregate.Count + " 个任务", FontSize = 11.5,
             FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Mint),
             VerticalAlignment = VerticalAlignment.Center
         });
-        var summary = aggregate.Total > 0
-            ? ProgressTask.FormatBytes(aggregate.Bytes) + " / " + ProgressTask.FormatBytes(aggregate.Total)
-                + (aggregate.Speed > 0 ? " · " + ProgressTask.FormatBytes((long)aggregate.Speed) + "/s" : "")
-            : aggregate.Count + " 个任务进行中";
+        var summary = running
+            ? "游戏已进入 · 关闭游戏后本任务才会结束"
+            : aggregate.Total > 0
+                ? ProgressTask.FormatBytes(aggregate.Bytes) + " / " + ProgressTask.FormatBytes(aggregate.Total)
+                    + (aggregate.Speed > 0 ? " · " + ProgressTask.FormatBytes((long)aggregate.Speed) + "/s" : "")
+                : aggregate.Count + " 个任务进行中";
         var meta = new TextBlock
         {
             Text = summary, FontSize = 9.5, Foreground = new SolidColorBrush(Faint),

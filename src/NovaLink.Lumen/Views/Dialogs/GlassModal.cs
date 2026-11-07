@@ -225,12 +225,24 @@ public sealed class GlassModal
         AnimateIn();
     }
 
-    public static GlassModal Show(string title, string? subtitle = null, double width = 520)
+    /// <summary>
+    /// 打开一个弹窗。默认单例：已有弹窗时抛异常，调用方自己决定怎么降级。
+    /// <paramref name="takeover"/> = true 时改为「抢占」：先关掉当前弹窗再显示新的，
+    /// 用于崩溃详情这种必须让用户看到的场景（不能因为进度弹窗开着就被吞掉）。
+    /// </summary>
+    public static GlassModal Show(string title, string? subtitle = null, double width = 520, bool takeover = false)
     {
         var host = MainWindow.Current?.ModalRoot
             ?? throw new InvalidOperationException("主窗口尚未准备好。");
         if (Current is { IsClosed: false })
-            throw new InvalidOperationException("已有弹窗正在显示。");
+        {
+            if (!takeover)
+                throw new InvalidOperationException("已有弹窗正在显示。");
+            // 抢占：旧弹窗在 230ms 内淡出，新弹窗同时淡入，视觉上是一次替换。
+            var previous = Current;
+            Current = null;
+            previous?.Close();
+        }
         // 文本替换钩子：插件可改写所有弹窗的标题/副标题（本地化、术语替换等）。
         var modal = new GlassModal(
             host,

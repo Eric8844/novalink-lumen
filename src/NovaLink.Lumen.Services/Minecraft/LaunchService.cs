@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -23,7 +24,8 @@ public sealed record GameState(
     DateTimeOffset StartedAt,
     string Message,
     int ExitCode = 0,
-    CrashDiagnosis? Reason = null);
+    CrashDiagnosis? Reason = null,
+    bool PerformanceRolledBack = false);
 
 public sealed class LaunchService
 {
@@ -37,6 +39,11 @@ public sealed class LaunchService
     private Process? _process;
     private DateTimeOffset _startedAt;
     private string? _playingInstanceId;
+    // 高性能模式的运行时状态：timeBeginPeriod 是全局设置，必须成对还原（退出/Kill/启动失败）。
+    private readonly object _tuneGate = new();
+    private bool _performanceEnabledThisLaunch;
+    private bool _tuningApplied;
+    private bool _periodRequested;
 
     public event Action<string>? Output;
     public event Action<int>? Exited;
@@ -45,6 +52,9 @@ public sealed class LaunchService
 
     public GameState State { get; private set; } =
         new(GamePhase.Idle, "", "", 0, default, "");
+
+    /// <summary>最近一次启动使用的游戏日志文件（崩溃弹窗展示尾部、「打开完整日志」用）。</summary>
+    public string? LastLogFile { get; private set; }
 
     public LaunchService(AppPaths paths, SettingsService settings, JavaService java, AccountService accounts, SecretProtector secret,
         MicrosoftAuthService? microsoft = null, JavaInstallerService? javaInstaller = null)
@@ -57,6 +67,12 @@ public sealed class LaunchService
         _microsoft = microsoft;
         _javaInstaller = javaInstaller;
     }
+
+    /// <summary>给「一键修复」这类不启动游戏、只做文件补齐的调用方构造轻量实例：
+    /// 不传账号与登录服务（EnsureInstallAsync 不会用到），App 层无需改动。</summary>
+    public static LaunchService CreateForMaintenance(AppPaths paths, SettingsService settings, JavaService java,
+        JavaInstallerService? javaInstaller)
+        => new(paths, settings, java, null!, new SecretProtector(), null, javaInstaller);
 
     public bool IsRunning => _process is { HasExited: false };
 
@@ -72,6 +88,7 @@ public sealed class LaunchService
             }
         }
         catch (Exception ex) { AppLog.Warn("launch", "结束进程失败：" + ex.Message); }
+        finally { RestorePerformanceTuning(); }
     }
 
     public async Task<int> LaunchAsync(InstanceSummary instance, AccountRecord account, CancellationToken ct = default)
@@ -111,6 +128,9 @@ public sealed class LaunchService
         if (classpath.Count == 0) throw new InvalidOperationException("类路径为空，请检查版本文件是否完整");
         Stage?.Invoke("构建参数", 58, "正在生成 JVM 与游戏参数");
 
+        // 本次启动是否启用高性能模式：JVM 参数、进程优先级、定时精度都由它决定；
+        // 崩溃自动回退时改的是设置文件，不回头改本次启动。
+        _performanceEnabledThisLaunch = _settings.Settings.InGamePerformance;
         var memory = _settings.Settings.Memory > 0 ? _settings.Settings.Memory : 4096;
         memory = Math.Clamp(memory, 1024, 65536);
         var identity = await IdentityOfAsync(account, ct);
@@ -121,6 +141,7 @@ public sealed class LaunchService
         var logDir = Path.Combine(root, "logs");
         Directory.CreateDirectory(logDir);
         var logFile = Path.Combine(logDir, "lumen-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+        LastLogFile = logFile;
 
         var start = new ProcessStartInfo
         {
@@ -141,6 +162,8 @@ public sealed class LaunchService
         process.Exited += (_, _) =>
         {
             if (!ReferenceEquals(_process, process)) return;
+            // 进程已经退出：先还原 timeBeginPeriod，再做崩溃分析/自动回退。
+            RestorePerformanceTuning();
             var code = -1;
             try { code = process.ExitCode; } catch { }
             Emit("[Lumen] 进程结束，退出码 " + code);
@@ -154,11 +177,19 @@ public sealed class LaunchService
                 }
                 catch { }
             }
+            // 崩溃自动回退：非 0 退出且本次确实启用了高性能模式时，关掉它并记录原因，
+            // 下次启动就是保守配置；正常退出（code==0）完全不动设置。
+            var rolledBack = false;
+            if (code != 0 && _performanceEnabledThisLaunch)
+            {
+                rolledBack = RollbackPerformanceMode(diagnosis?.Title, code);
+                _performanceEnabledThisLaunch = false;
+            }
             RecordPlaytime(instance.Id, startedAt);
             SetState(code == 0 ? GamePhase.Exited : GamePhase.Crashed, instance.Id, instance.Name,
                 State.Pid, _startedAt,
                 code == 0 ? "游戏进程已退出" : "游戏崩溃 · " + (diagnosis?.Title ?? "异常退出"),
-                code, diagnosis);
+                code, diagnosis, rolledBack);
             Exited?.Invoke(code);
         };
 
@@ -166,12 +197,22 @@ public sealed class LaunchService
         Emit("[Lumen] 启动命令：" + java.Path);
         SetState(GamePhase.Starting, instance.Id, instance.Name, 0, startedAt, "正在启动 Java 进程");
         Stage?.Invoke("启动进程", 76, "正在创建 Java 进程");
-        if (!process.Start()) throw new InvalidOperationException("无法创建游戏进程");
-        // 进程真的起来了才记录「上次启动」：启动失败（缺 Java、类路径坏）不该算一次游玩。
-        _playingInstanceId = instance.Id;
-        RecordLastPlayed(instance.Id, startedAt);
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        try
+        {
+            if (!process.Start()) throw new InvalidOperationException("无法创建游戏进程");
+            // 进程起来之后才做高性能设置；后续任何一步失败都要还原 timeBeginPeriod。
+            ApplyPerformanceTuning(process, logFile);
+            // 进程真的起来了才记录「上次启动」：启动失败（缺 Java、类路径坏）不该算一次游玩。
+            _playingInstanceId = instance.Id;
+            RecordLastPlayed(instance.Id, startedAt);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        }
+        catch
+        {
+            RestorePerformanceTuning();
+            throw;
+        }
         SetState(GamePhase.Running, instance.Id, instance.Name, process.Id, startedAt, "游戏运行中");
         Stage?.Invoke("运行中", 100, "游戏进程已启动 · PID " + process.Id);
         return process.Id;
@@ -226,9 +267,11 @@ public sealed class LaunchService
     }
 
     private void SetState(GamePhase phase, string instanceId, string instanceName, int pid,
-        DateTimeOffset startedAt, string message, int code = 0, CrashDiagnosis? reason = null)
+        DateTimeOffset startedAt, string message, int code = 0, CrashDiagnosis? reason = null,
+        bool performanceRolledBack = false)
     {
-        State = new GameState(phase, instanceId, instanceName, pid, startedAt, message, code, reason);
+        State = new GameState(phase, instanceId, instanceName, pid, startedAt, message, code, reason,
+            performanceRolledBack);
         StateChanged?.Invoke(State);
     }
 
@@ -788,6 +831,8 @@ public sealed class LaunchService
             "-Dio.netty.native.workdir=" + natives
         };
 
+        if (_performanceEnabledThisLaunch) AddPerformanceJvmArguments(args);
+
         var context = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["natives_directory"] = natives,
@@ -895,6 +940,104 @@ public sealed class LaunchService
         }
         return allowed;
     }
+
+    /// <summary>崩溃后自动关闭高性能模式，返回是否真的做了回退（设置里已关闭时返回 false）。</summary>
+    private bool RollbackPerformanceMode(string? diagnosisTitle, int exitCode)
+    {
+        try
+        {
+            var settings = _settings.Settings;
+            if (!settings.InGamePerformance) return false;
+            var reason = (string.IsNullOrWhiteSpace(diagnosisTitle) ? "游戏异常退出" : diagnosisTitle)
+                         + "（退出码 " + exitCode + "）";
+            settings.InGamePerformance = false;
+            settings.InGamePerformanceRollbacks++;
+            settings.InGamePerformanceRollbackReason = reason;
+            _settings.Save();
+            AppLog.Warn("launch", "游戏非正常退出，已自动关闭高性能模式：" + reason);
+            Emit("[Lumen] 已自动关闭高性能模式：" + reason);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("launch", "自动关闭高性能模式失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>高性能模式：游戏进程提到 High 优先级，并请求 1ms 系统定时精度（改善帧时间抖动）。</summary>
+    private void ApplyPerformanceTuning(Process process, string logFile)
+    {
+        lock (_tuneGate)
+        {
+            if (_tuningApplied) return;
+            _tuningApplied = true;
+            try
+            {
+                process.PriorityClass = ProcessPriorityClass.High;
+                WriteLog(logFile, "[Lumen] 高性能模式：进程优先级已提升为 High");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("launch", "提升游戏进程优先级失败：" + ex.Message);
+                WriteLog(logFile, "[Lumen] 提升进程优先级失败，已忽略：" + ex.Message);
+            }
+            try
+            {
+                if (OperatingSystem.IsWindows() && TimeBeginPeriodNative(1) == 0)
+                {
+                    _periodRequested = true;
+                    WriteLog(logFile, "[Lumen] 高性能模式：已请求 1ms 系统定时精度");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("launch", "设置系统定时精度失败：" + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>还原高性能模式对系统做的全局修改；可重复调用，进程退出 / Kill / 启动失败都会走到。</summary>
+    private void RestorePerformanceTuning()
+    {
+        bool release;
+        lock (_tuneGate)
+        {
+            release = _periodRequested;
+            _periodRequested = false;
+            _tuningApplied = false;
+        }
+        if (!release) return;
+        try
+        {
+            TimeEndPeriodNative(1);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("launch", "还原系统定时精度失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>高性能模式追加的 JVM 参数：G1 为主，全部是 Java 8+ 都支持的开关，避免老版本 JVM 直接拒绝启动。</summary>
+    private static void AddPerformanceJvmArguments(List<string> args)
+    {
+        if (args.Any(a => a.StartsWith("-XX:+UseG1GC", StringComparison.OrdinalIgnoreCase))) return;
+        args.Add("-XX:+UseG1GC");
+        args.Add("-XX:MaxGCPauseMillis=50");
+        args.Add("-XX:+ParallelRefProcEnabled");
+        args.Add("-XX:+DisableExplicitGC");
+        args.Add("-XX:G1HeapRegionSize=8M");
+        args.Add("-XX:InitiatingHeapOccupancyPercent=30");
+        args.Add("-XX:+UseStringDeduplication");
+        args.Add("-XX:SurvivorRatio=32");
+        args.Add("-XX:MaxTenuringThreshold=1");
+    }
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod", SetLastError = true)]
+    private static extern uint TimeBeginPeriodNative(uint milliseconds);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod", SetLastError = true)]
+    private static extern uint TimeEndPeriodNative(uint milliseconds);
 
     private static List<string> ExpandTokens(IEnumerable<string> tokens, Dictionary<string, string> context)
         => tokens.Select(t => Replace(t, context)).Where(t => t.Length > 0).ToList();

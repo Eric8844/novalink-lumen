@@ -1466,7 +1466,7 @@ public sealed partial class ShellPage : Page
             {
                 GamePhase.Preparing => "正在启动",
                 GamePhase.Starting => "正在启动",
-                _ => "游戏运行中"
+                _ => "实例运行中"
             };
             GameInstanceText.Text = state.InstanceName;
         }
@@ -1521,12 +1521,19 @@ public sealed partial class ShellPage : Page
 
         // 进行中的任务一律合成一条总进度，不再只显示排在最前面的那个任务。
         ProgressDock.Visibility = Visibility.Visible;
-        ProgressDockTitle.Text = aggregate.Count > 1 ? "总进度 · " + aggregate.Count + " 个任务" : "总进度";
+        // 只有一个启动任务且已经 100%：游戏已经进入，标题直接写「实例运行中」，别再说"总进度/进行中"。
+        var single = aggregate.Count == 1 ? active.FirstOrDefault() : null;
+        var running = single is { Kind: "launch" } && single.PercentValue >= 100;
+        ProgressDockTitle.Text = running
+            ? "实例运行中"
+            : aggregate.Count > 1 ? "总进度 · " + aggregate.Count + " 个任务" : "总进度";
         ProgressDockIcon.Glyph = active.Any(t => t.Kind == "launch") ? "\uE768" : "\uE896";
         ProgressDockPercent.Text = aggregate.Indeterminate ? "···" : Math.Round(aggregate.Percent) + "%";
         ProgressDockBar.IsIndeterminate = aggregate.Indeterminate;
         ProgressDockBar.Value = aggregate.Indeterminate ? 0 : aggregate.Percent;
-        var status = aggregate.Indeterminate ? "处理中" : aggregate.Total > 0 ? "下载中" : "进行中";
+        var status = running
+            ? "游戏已进入 · 可随时停止"
+            : aggregate.Indeterminate ? "处理中" : aggregate.Total > 0 ? "下载中" : "进行中";
         if (aggregate.Speed > 0) status += " · " + ProgressTask.FormatBytes((long)aggregate.Speed) + "/s";
         if (aggregate.Total > 0)
             status += " · " + ProgressTask.FormatBytes(aggregate.Bytes) + " / " + ProgressTask.FormatBytes(aggregate.Total);

@@ -61,6 +61,18 @@ public sealed class AppSettings
     /// <summary>实验性功能：启动器插件（默认关闭）。开启后才会加载插件、显示插件商店与插件设置页。</summary>
     public bool ExperimentalPlugins { get; set; }
 
+    /// <summary>游戏内高性能优化：启动时注入高性能 JVM 参数、GC 与内存参数；崩溃后由启动器自动关闭并回退。</summary>
+    public bool InGamePerformance { get; set; }
+
+    /// <summary>高性能优化因游戏崩溃被自动关闭的次数（设置页用来提示「上次已自动回退」）。</summary>
+    public int InGamePerformanceRollbacks { get; set; }
+
+    /// <summary>最近一次自动回退的原因；空字符串表示从未回退过。</summary>
+    public string InGamePerformanceRollbackReason { get; set; } = "";
+
+    /// <summary>发现页「寻找服务器」里收藏 / 写过招募信息的服务器（本地保存，不上传）。</summary>
+    public List<ServerBookmark> ServerBookmarks { get; set; } = [];
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }

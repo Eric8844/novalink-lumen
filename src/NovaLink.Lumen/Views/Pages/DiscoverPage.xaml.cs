@@ -77,6 +77,8 @@ public sealed partial class DiscoverPage : Page
         SegmentedSwitch.Select(SegBar, 0, animate: false);
         SegmentedSwitch.Enable(TypeSegBar);
         SegmentedSwitch.Select(TypeSegBar, TypeIndex(_type), animate: false);
+        // 「服务器」是第三条分段：切换逻辑放在 DiscoverPage.Servers.cs，这里只补上收尾监听。
+        InitServerSegment();
         _busy = LoadingState.Attach(PageRoot, "正在读取内容…");
         _busy.Hide();
         Loaded += async (_, _) => await InitAsync();

@@ -27,6 +27,7 @@ public sealed partial class SettingsPage : Page
     private string _javaPath = "";
     private bool _ready;
     private bool _syncIsolation;
+    private bool _syncInGamePerformance;
     private bool _syncAccent;
     private bool _syncMusic;
     private bool _glassScanRunning;
@@ -57,6 +58,7 @@ public sealed partial class SettingsPage : Page
         SyncBackgroundMusic();
         SyncDownloadThreads();
         SyncIsolation();
+        SyncInGamePerformance();
         // 实验性功能：插件默认关闭，开关初值与「插件」分类的显隐都在这里定一次。
         SyncExperimental();
         UpdateMemoryLabel();
@@ -656,6 +658,48 @@ public sealed partial class SettingsPage : Page
         if (_syncIsolation || !_ready) return;
         LumenRuntime.Settings.Settings.DefaultIsolation = DefaultIsolationSwitch.IsOn;
         LumenRuntime.Settings.Save();
+    }
+
+    /// <summary>游戏内高性能优化：状态回显 + 上次回退提示。</summary>
+    private void SyncInGamePerformance()
+    {
+        _syncInGamePerformance = true;
+        InGamePerformanceSwitch.IsOn = LumenRuntime.Settings.Settings.InGamePerformance;
+        _syncInGamePerformance = false;
+        RefreshInGamePerformanceRollback();
+    }
+
+    private void InGamePerformance_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncInGamePerformance || !_ready) return;
+        LumenRuntime.Settings.Settings.InGamePerformance = InGamePerformanceSwitch.IsOn;
+        LumenRuntime.Settings.Save();
+        // 重新开启后提示条按条件自动收起，但回退次数保留：下次再崩溃能继续累加。
+        RefreshInGamePerformanceRollback();
+    }
+
+    /// <summary>回退提示只在「开关当前是关的」且确实发生过自动回退时出现。</summary>
+    private void RefreshInGamePerformanceRollback()
+    {
+        var settings = LumenRuntime.Settings.Settings;
+        var show = settings.InGamePerformanceRollbacks > 0 && !settings.InGamePerformance;
+        InGamePerformanceRollbackBanner.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+
+        var reason = (settings.InGamePerformanceRollbackReason ?? string.Empty).Trim();
+        if (reason.Length > 120) reason = reason[..120] + "…";
+        InGamePerformanceRollbackText.Text = reason.Length == 0
+            ? "上次因游戏崩溃已自动关闭（原因：游戏异常退出），可以重新开启。"
+            : "上次因游戏崩溃已自动关闭（原因：" + reason + "），可以重新开启。";
+    }
+
+    private void ClearInGamePerformanceRollback_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = LumenRuntime.Settings.Settings;
+        settings.InGamePerformanceRollbacks = 0;
+        settings.InGamePerformanceRollbackReason = string.Empty;
+        LumenRuntime.Settings.Save();
+        RefreshInGamePerformanceRollback();
     }
 
     private void ShowPanel(string tag)

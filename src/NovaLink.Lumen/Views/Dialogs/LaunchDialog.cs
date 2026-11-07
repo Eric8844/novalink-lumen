@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using NovaLink.Lumen.Controls;
+using NovaLink.Lumen.Core;
 using NovaLink.Lumen.Core.Models;
 using NovaLink.Lumen.Services;
 using NovaLink.Lumen.Services.Minecraft;
@@ -36,22 +37,31 @@ public static class LaunchDialog
             }
             catch (Exception ex)
             {
-                await MessageDialog.ShowAsync(root, "创建账户失败", ex.Message);
+                await MessageDialog.ShowAsync(root, "创建账户失败", ErrorTranslator.Describe(ex));
                 return;
             }
         }
         if (account is null) return;
 
         var taskId = "launch:" + instance.Id;
+        // StateChanged 由启动线程广播，回调整理发生在后台线程；弹窗/进度都只能在 UI 线程碰。
+        var uiQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         using var cts = new CancellationTokenSource();
         var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Progress<T> 的回调是异步投递到 UI 线程的：进程已经 Running(100%) 之后，队列里可能还压着
+        // 一堆「校验文件 30%~58%」的旧回调。这里做单调钳制，只允许进度往前，避免把 100% 覆盖回 58%。
+        var lastPercent = 0d;
         ProgressCenter.Start(taskId, "启动 " + instance.Name, instance.Loader + " · " + instance.Kernel,
             "launch", "准备启动", "正在检查 Java 与启动参数", true, () => cts.Cancel());
 
         void Stage(string phase, double percent, string message)
-            => ProgressCenter.Update(taskId, phase, percent, message);
+        {
+            if (percent < lastPercent) return;
+            lastPercent = percent;
+            ProgressCenter.Update(taskId, phase, percent, message);
+        }
         void Output(string line) => ProgressCenter.Log(taskId, line);
-        void State(GameState state)
+        async void State(GameState state)
         {
             if (!string.Equals(state.InstanceId, instance.Id, StringComparison.OrdinalIgnoreCase)) return;
             switch (state.Phase)
@@ -60,13 +70,15 @@ public static class LaunchDialog
                     ProgressCenter.Update(taskId, "准备启动", null, state.Message);
                     break;
                 case GamePhase.Starting:
+                    lastPercent = Math.Max(lastPercent, 76);
                     ProgressCenter.Update(taskId, "启动进程", 76, state.Message);
                     break;
                 case GamePhase.Running:
                     // Keep the task active for the whole session so the dock, status chip and
-                    // stop button remain reachable after the Java process starts.
-                    ProgressCenter.Update(taskId, "运行中", 100,
-                        "游戏运行中 · PID " + state.Pid + " · 可随时停止");
+                    // stop button remain reachable after the Java process starts. 进入游戏即 100%。
+                    lastPercent = 100;
+                    ProgressCenter.Update(taskId, "实例运行中", 100,
+                        "实例运行中 · PID " + state.Pid + " · 可随时停止");
                     ProgressCenter.BindStop(taskId, LumenRuntime.Launch.Kill);
                     break;
                 case GamePhase.Exited:
@@ -77,7 +89,36 @@ public static class LaunchDialog
                 case GamePhase.Crashed:
                     ProgressCenter.Finish(taskId, state.Message, failed: true, remove: true);
                     exited.TrySetResult(true);
+                    ShowCrashOnUi(state);
                     break;
+            }
+        }
+
+        void ShowCrashOnUi(GameState state)
+        {
+            if (uiQueue is null || uiQueue.HasThreadAccess)
+            {
+                _ = ShowCrashAsync(state);
+                return;
+            }
+            uiQueue.TryEnqueue(() => _ = ShowCrashAsync(state));
+        }
+
+        async Task ShowCrashAsync(GameState state)
+        {
+            try
+            {
+                var logFile = LumenRuntime.Launch.LastLogFile;
+                await CrashDialog.ShowAsync(root, instance.Name, state, logFile, async () =>
+                {
+                    // 修复和本次启动的取消令牌无关：cts 在启动流程结束时已经释放。
+                    var result = await LaunchRepairService.TryRepairAsync(state, instance, logFile ?? "", CancellationToken.None);
+                    return new RepairOutcome(result.Ok, result.Summary, result.Detail);
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("launch", "崩溃弹窗失败", ex);
             }
         }
 
@@ -109,8 +150,23 @@ public static class LaunchDialog
         catch (Exception ex)
         {
             AppLog.Error("launch", "启动失败", ex);
-            ProgressCenter.Log(taskId, ex.Message);
-            ProgressCenter.Finish(taskId, ex.Message, failed: true);
+            var message = ErrorTranslator.Describe(ex);
+            ProgressCenter.Log(taskId, message);
+            ProgressCenter.Finish(taskId, message, failed: true);
+            // 进程还没起来就失败：同样给中文弹窗 + 一键修复，不再只留一条进度历史。
+            try
+            {
+                var logFile = LumenRuntime.Launch.LastLogFile;
+                await CrashDialog.ShowLaunchFailureAsync(root, instance.Name, ex, logFile, async () =>
+                {
+                    var result = await LaunchRepairService.TryRepairAsync(instance, logFile, null, CancellationToken.None);
+                    return new RepairOutcome(result.Ok, result.Summary, result.Detail);
+                });
+            }
+            catch (Exception dialogError)
+            {
+                AppLog.Error("launch", "启动失败弹窗失败", dialogError);
+            }
         }
         finally
         {

@@ -39,7 +39,7 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- 发现页分栏：内容（Modrinth）与启动器插件（GitHub 商店）。
+                <!-- 发现页分栏：内容（Modrinth）、启动器插件（GitHub 商店）与服务器（局域网/推荐/地址查询）。
                      分段栏 = 圆角底 + 横向按钮行，选中药丸由 SegmentedSwitch 插入并在切换时滑过去。 -->
                 <Grid x:Name="SegBar" HorizontalAlignment="Left" Margin="0,2,0,0">
                     <Border Background="{StaticResource BrushFillSubtle}" BorderBrush="{StaticResource BrushBorderSubtle}"
@@ -49,6 +49,8 @@
                                 Click="SegContent_Click" AutomationProperties.AutomationId="DiscoverSegContent" />
                         <Button x:Name="SegPlugins" Content="启动器插件" Style="{StaticResource GhostButton}" Height="34" Padding="16,0"
                                 Click="SegPlugins_Click" AutomationProperties.AutomationId="DiscoverSegPlugins" />
+                        <Button x:Name="SegServers" Content="服务器" Style="{StaticResource GhostButton}" Height="34" Padding="16,0"
+                                Click="SegServers_Click" AutomationProperties.AutomationId="DiscoverSegServers" />
                     </StackPanel>
                 </Grid>
 
@@ -266,6 +268,130 @@
                                    TextWrapping="Wrap" TextAlignment="Center" MaxWidth="620" />
                         <Button Content="重试" Style="{StaticResource GhostButton}" Height="34" Padding="18,0" Click="StoreRetry_Click" HorizontalAlignment="Center" />
                     </StackPanel>
+                </StackPanel>
+
+                <!-- 服务器栏：公开服务器目录（minecraftservers.org）的卡片网格，加上局域网发现与本地收藏。
+                     在线人数来自目录，延迟与 MOTD 由启动器在打开这一栏时对当前页实测回填。 -->
+                <StackPanel x:Name="ServersPanel" Spacing="14" Visibility="Collapsed">
+
+                    <Border Style="{StaticResource GlassCard}" Padding="26,24">
+                        <Grid ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="10" MaxWidth="780" HorizontalAlignment="Left">
+                                <TextBlock Text="SERVER ATLAS" Style="{StaticResource TextEyebrow}" />
+                                <TextBlock Text="寻找服务器游玩" FontSize="24" FontWeight="SemiBold"
+                                           Foreground="{StaticResource BrushText}" />
+                                <TextBlock Style="{StaticResource TextBody}" TextWrapping="Wrap"
+                                           Text="从公开的服务器目录里挑一台：可以按类型翻，也可以直接搜名字。在线人数来自目录，延迟和 MOTD 由启动器现查，查不到就显示超时或离线。" />
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="ServerSearchBox" Style="{StaticResource FieldBox}" Height="44"
+                                             PlaceholderText="搜索服务器名称（回车搜索，清空后回车恢复目录）"
+                                             KeyDown="ServerSearchBox_KeyDown"
+                                             AutomationProperties.AutomationId="ServerSearchBox" />
+                                    <Button x:Name="ServerSearchButton" Grid.Column="1" Content="搜索" Style="{StaticResource AccentButton}"
+                                            Height="44" Margin="10,0,0,0" Padding="24,0" Click="ServerSearch_Click"
+                                            AutomationProperties.AutomationId="ServerSearchButton" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Spacing="7">
+                                <Border Style="{StaticResource Pill}" HorizontalAlignment="Right">
+                                    <TextBlock Text="MCSERVERS · 实时目录" FontSize="10.5" Foreground="{StaticResource BrushTextSecondary}" />
+                                </Border>
+                                <TextBlock x:Name="ServerCountText" Text="正在读取服务器目录" Style="{StaticResource TextSmall}"
+                                           HorizontalAlignment="Right" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="ServerTypeRow" Orientation="Horizontal" Spacing="7" Padding="0,1,0,1" />
+                    </ScrollViewer>
+
+                    <TextBlock x:Name="CatalogStatusText" Style="{StaticResource TextBody}" TextWrapping="Wrap" Visibility="Collapsed" />
+                    <TextBlock x:Name="ServerHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Visibility="Collapsed" />
+
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource GlassCard}" Padding="20,18">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="同一局域网" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource BrushText}" />
+                                        <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                                   Text="游戏里「对局域网开放」后，点扫描能在 4 秒内发现同一网络下的世界。" />
+                                    </StackPanel>
+                                    <Button x:Name="LanScanButton" Grid.Column="1" Content="扫描局域网" Style="{StaticResource GhostButton}"
+                                            Height="34" Padding="16,0" VerticalAlignment="Center" Click="LanScan_Click"
+                                            AutomationProperties.AutomationId="LanScanButton" />
+                                </Grid>
+                                <TextBlock x:Name="LanStatusText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                <StackPanel x:Name="LanItemsPanel" Spacing="8" />
+                                <TextBlock x:Name="LanEmptyText" Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                           Text="还没有扫描。点右上角「扫描局域网」试试。" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Style="{StaticResource GlassCard}" Padding="20,18">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="我的收藏" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource BrushText}" />
+                                <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                           Text="收藏和招募信息只保存在本机配置里，不会上传到任何服务器。" />
+                                <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="BookmarksPanel" Spacing="8" />
+                                </ScrollViewer>
+                                <TextBlock x:Name="BookmarksEmptyText" Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                           Text="还没有收藏的服务器。在任意卡片上点「收藏」就会出现在这里。" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <StackPanel x:Name="CatalogItemsPanel" Spacing="14" />
+
+                    <StackPanel x:Name="CatalogEmptyPanel" Spacing="10" HorizontalAlignment="Center"
+                                Margin="0,50,0,50" Visibility="Collapsed">
+                        <FontIcon Glyph="&#xE721;" FontSize="26" Foreground="{StaticResource BrushTextTertiary}"
+                                  HorizontalAlignment="Center" />
+                        <TextBlock x:Name="CatalogEmptyText" Text="服务器目录暂时打不开"
+                                   Foreground="{StaticResource BrushTextSecondary}" HorizontalAlignment="Center"
+                                   TextWrapping="Wrap" TextAlignment="Center" />
+                        <TextBlock Text="换个关键词或分类再试，也可以先回「全部」看看。目录站点在国外，网络不通时会打不开。"
+                                   Style="{StaticResource TextSmall}" HorizontalAlignment="Center"
+                                   TextWrapping="Wrap" TextAlignment="Center" MaxWidth="620" />
+                        <Button Content="重试" Style="{StaticResource GhostButton}" Height="34" Padding="18,0"
+                                Click="CatalogRetry_Click" HorizontalAlignment="Center"
+                                AutomationProperties.AutomationId="CatalogRetryButton" />
+                    </StackPanel>
+
+                    <Grid Margin="0,2,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="CatalogFooterText" Style="{StaticResource TextSmall}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                        <Button x:Name="CatalogLoadMoreButton" Grid.Column="1" Content="加载更多" Style="{StaticResource GhostButton}"
+                                Height="36" Padding="20,0" Click="CatalogLoadMore_Click" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="CatalogLoadMoreButton" />
+                        <TextBlock x:Name="CatalogEndText" Grid.Column="2" Style="{StaticResource TextSmall}" Text="已经到底了"
+                                   Visibility="Collapsed" VerticalAlignment="Center" Margin="10,0,0,0" />
+                    </Grid>
                 </StackPanel>
 
             </StackPanel>

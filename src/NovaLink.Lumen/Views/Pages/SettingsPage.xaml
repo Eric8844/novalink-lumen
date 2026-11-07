@@ -246,6 +246,43 @@
                                         Width="190" Height="40" HorizontalAlignment="Left" Click="SaveRuntime_Click" />
                             </StackPanel>
                         </Border>
+
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="5">
+                                        <TextBlock Text="游戏内高性能优化" Style="{StaticResource TextSectionTitle}" />
+                                        <TextBlock Text="启动时注入 G1GC 高性能 JVM 参数、优化内存参数并提升进程优先级；若游戏崩溃会由启动器自动关闭并回退，不会改动你的存档与模组。"
+                                                   Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="InGamePerformanceSwitch" Grid.Column="1" VerticalAlignment="Center"
+                                                  OnContent="开" OffContent="关"
+                                                  AutomationProperties.AutomationId="InGamePerformanceSwitch"
+                                                  Toggled="InGamePerformance_Toggled" />
+                                </Grid>
+                                <Border x:Name="InGamePerformanceRollbackBanner" Visibility="Collapsed"
+                                        Padding="12,10" CornerRadius="12" BorderThickness="1"
+                                        Background="{StaticResource BrushWarnSoft}" BorderBrush="{StaticResource BrushWarn}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xE7BA;" FontSize="13" Foreground="{StaticResource BrushWarn}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="InGamePerformanceRollbackText" Grid.Column="1" Style="{StaticResource TextSmall}"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,1,0,0" />
+                                        <Button x:Name="ClearPerfRollbackButton" Grid.Column="2" Content="清除提示"
+                                                Style="{StaticResource GhostButton}" Height="28" Padding="10,0"
+                                                VerticalAlignment="Center" Click="ClearInGamePerformanceRollback_Click" />
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <StackPanel x:Name="PluginsPanel" Spacing="16" Visibility="Collapsed">
