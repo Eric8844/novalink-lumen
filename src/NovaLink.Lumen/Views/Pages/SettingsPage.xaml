@@ -785,10 +785,24 @@
                                               BorderBrush="{StaticResource BrushFieldBorder}"
                                               AutomationProperties.AutomationId="SettingsAiProvider"
                                               SelectionChanged="AiProvider_Changed" />
-                                    <TextBlock x:Name="AiProviderHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="AiProviderHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                                        <TextBlock Text="我的模型" FontSize="12.5" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource BrushTextSecondary}" />
+                                        <Button x:Name="AiAddModelButton" Content="添加我的模型" Style="{StaticResource GhostButton}"
+                                                Height="36" Padding="14,0" Click="AddAiModel_Click"
+                                                AutomationProperties.AutomationId="SettingsAiAddModel" />
+                                        <Button x:Name="AiEditModelButton" Content="编辑" Style="{StaticResource GhostButton}"
+                                                Height="36" Padding="14,0" Click="EditAiModel_Click"
+                                                AutomationProperties.AutomationId="SettingsAiEditModel" />
+                                        <Button x:Name="AiDeleteModelButton" Content="删除" Style="{StaticResource GhostButton}"
+                                                Height="36" Padding="14,0" Click="DeleteAiModel_Click"
+                                                AutomationProperties.AutomationId="SettingsAiDeleteModel" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="AiSavedHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
 
-                                <StackPanel Spacing="6">
+                                <StackPanel x:Name="AiKeySection" Spacing="6">
                                     <TextBlock Text="API Key" FontSize="13" FontWeight="SemiBold" />
                                     <PasswordBox x:Name="AiKeyBox" Height="40" CornerRadius="10"
                                                  AutomationProperties.AutomationId="SettingsAiKey"
@@ -796,6 +810,11 @@
                                                  PlaceholderText="粘贴该服务商控制台里的 API Key" />
                                     <TextBlock x:Name="AiKeyPathText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
                                 </StackPanel>
+
+                                <Border x:Name="AiBuiltinBox" Padding="12,10" CornerRadius="12" Background="{StaticResource BrushFillSubtle}"
+                                        BorderBrush="{StaticResource BrushBorderSubtle}" BorderThickness="1" Visibility="Collapsed">
+                                    <TextBlock x:Name="AiBuiltinText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                </Border>
 
                                 <StackPanel Spacing="6">
                                     <TextBlock Text="接口地址" FontSize="13" FontWeight="SemiBold" />

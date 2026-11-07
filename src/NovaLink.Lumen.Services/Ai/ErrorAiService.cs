@@ -49,14 +49,20 @@ public sealed class ErrorAiService
         if (!_settings.Settings.Enabled)
             return AiAnalysisResult.Fail("AI 分析已关闭：设置 → AI 辅助 → 打开「用 AI 分析错误」。");
 
-        var key = _settings.ResolveApiKey();
-        if (string.IsNullOrWhiteSpace(key))
-            return AiAnalysisResult.Fail("还没有配置 API Key：打开 设置 → AI 辅助，选择服务商并填入对应的 API Key。");
+        var config = _settings.ResolveRequestConfig();
+        var key = config.ApiKey;
 
-        var provider = AiProviders.Resolve(_settings.Settings.Provider);
-        var model = string.IsNullOrWhiteSpace(_settings.Settings.Model) ? provider.Model : _settings.Settings.Model.Trim();
-        var baseUrl = string.IsNullOrWhiteSpace(_settings.Settings.BaseUrl) ? provider.BaseUrl : _settings.Settings.BaseUrl.Trim();
-        var endpoint = NormalizeEndpoint(baseUrl);
+        if (config.IsBuiltin && key.Length == 0)
+            return AiAnalysisResult.Fail("内置 AI 暂时不可用：可以到 设置 → AI 辅助 → 添加我的模型，用自己的服务商 Key。");
+        if (!config.IsBuiltin && !config.IsSaved && key.Length == 0)
+            return AiAnalysisResult.Fail("当前模型还没有 API Key：设置 → AI 辅助 填入 Key，或直接切换到「NovaLink 内置 GLM」。");
+        if (config.BaseUrl.Length == 0)
+            return AiAnalysisResult.Fail("接口地址是空的：设置 → AI 辅助 → 填写服务商提供的接口地址。");
+        if (config.Model.Length == 0)
+            return AiAnalysisResult.Fail("模型名是空的：设置 → AI 辅助 → 填写服务商文档里的模型名。");
+
+        var model = config.Model;
+        var endpoint = NormalizeEndpoint(config.BaseUrl);
         if (string.IsNullOrEmpty(endpoint))
             return AiAnalysisResult.Fail("接口地址是空的：设置 → AI 辅助 → 填写服务商提供的接口地址。");
 
@@ -77,7 +83,9 @@ public sealed class ErrorAiService
         try
         {
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            // 用户自建模型允许留空 Key（本地无鉴权的 OpenAI 兼容端点），这时不带 Authorization 头。
+            if (key.Length > 0)
+                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             httpRequest.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json");
 
@@ -88,7 +96,7 @@ public sealed class ErrorAiService
             var text = await response.Content.ReadAsStringAsync(timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                var friendly = DescribeHttpError((int)response.StatusCode, text);
+                var friendly = DescribeHttpError((int)response.StatusCode, text, config.IsBuiltin);
                 AppLog.Warn(LogArea, "AI 分析失败：" + friendly + "（HTTP " + (int)response.StatusCode + "）");
                 return AiAnalysisResult.Fail(friendly);
             }
@@ -101,7 +109,7 @@ public sealed class ErrorAiService
                 return AiAnalysisResult.Fail("AI 没有返回分析内容，请稍后重试。");
             }
 
-            AppLog.Info(LogArea, "AI 分析完成：模型 " + model + "，日志 " + lines.Count + " 行，回答 " + content.Length + " 字");
+            AppLog.Info(LogArea, "AI 分析完成：" + config.DisplayName + " · 模型 " + model + "，日志 " + lines.Count + " 行，回答 " + content.Length + " 字");
             return new AiAnalysisResult(true, content, null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -133,7 +141,7 @@ public sealed class ErrorAiService
         return url + "/chat/completions";
     }
 
-    private static string DescribeHttpError(int status, string body)
+    private static string DescribeHttpError(int status, string body, bool builtin)
     {
         string? code = null;
         string? message = null;
@@ -152,7 +160,11 @@ public sealed class ErrorAiService
         }
 
         if (status == 401 || status == 403 || code is "1000" or "1001" or "1002" or "1003")
-            return "API Key 无效或没有权限，请在 设置 → AI 辅助 里重新填写。";
+        {
+            return builtin
+                ? "内置 AI 的凭据暂时不可用，请稍后再试，或到 设置 → AI 辅助 → 添加我的模型 使用自己的服务商。"
+                : "API Key 无效或没有权限，请在 设置 → AI 辅助 里重新填写。";
+        }
         if (code == "1113")
             return "账户余额不足或没有可用额度：请到服务商控制台充值，或换一个有免费额度的模型后再试。";
         if (status == 429 || code == "1305")

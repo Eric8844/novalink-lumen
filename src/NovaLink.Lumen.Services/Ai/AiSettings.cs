@@ -3,19 +3,43 @@ using NovaLink.Lumen.Core;
 
 namespace NovaLink.Lumen.Services.Ai;
 
+/// <summary>用户自己添加、保存在本机的模型（名称 / 地址 / 模型名 / Key）。</summary>
+public sealed class AiModelProfile
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "";
+    public string BaseUrl { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string ApiKey { get; set; } = "";
+}
+
+/// <summary>真正发请求时用的一组参数：内置模型、预设或用户自建模型都可能解析到这里。</summary>
+public sealed record AiRequestConfig(
+    string ProviderId,
+    string DisplayName,
+    string BaseUrl,
+    string Model,
+    string ApiKey,
+    bool IsBuiltin,
+    bool IsSaved);
+
 /// <summary>
 /// AI 错误分析的本地配置，单独存在 &lt;DataRoot&gt;\ai.json：
 /// 不写进 lumen.json，避免用户导出/分享配置（或发日志）时把 API Key 一起带出去。
+/// 内置模型的 Key 只存在于编译后的程序里，绝不写入这个文件。
 /// </summary>
 public sealed class AiSettings
 {
     /// <summary>总开关；关闭后崩溃弹窗不出现「AI 分析」按钮。</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>当前选择的服务商预设 id（见 AiProviders），只影响设置页回显，实际请求用 BaseUrl/Model。旧版没有该字段，读取时按 BaseUrl 回填。</summary>
-    public string Provider { get; set; } = "";
+    /// <summary>
+    /// 当前选择：`builtin`（内置 GLM）、预设 id、`saved:&lt;id&gt;`（用户添加的模型）或 `custom`。
+    /// 旧版没有该字段，读取时按 BaseUrl 回填。
+    /// </summary>
+    public string Provider { get; set; } = AiProviders.BuiltinId;
 
-    /// <summary>服务商控制台里的 API Key（Bearer）。也可以用它本地的 NOVALINK_AI_KEY 环境变量覆盖。</summary>
+    /// <summary>当前模型自己的 API Key；内置模型不使用、也不会写入这个字段。</summary>
     public string ApiKey { get; set; } = "";
 
     /// <summary>模型名，默认 GLM-4-Flash；换服务商时由设置页填入对应默认值。</summary>
@@ -26,6 +50,9 @@ public sealed class AiSettings
 
     /// <summary>一次分析最多带上多少行日志尾部。</summary>
     public int MaxLogLines { get; set; } = 120;
+
+    /// <summary>用户添加并保存在本机的模型，设置页可以一键切换。</summary>
+    public List<AiModelProfile> Profiles { get; set; } = [];
 }
 
 /// <summary>ai.json 的读写。密钥只落本地文件，绝不写日志。</summary>
@@ -50,7 +77,7 @@ public sealed class AiSettingsStore
 
     public string FilePath => _file;
 
-    /// <summary>实际使用的 Key：环境变量优先，方便临时换 Key 而不改本地文件。</summary>
+    /// <summary>环境变量优先，方便开发/临时换 Key；内置模型仍固定用内置凭据。</summary>
     public string ResolveApiKey()
     {
         var env = Environment.GetEnvironmentVariable("NOVALINK_AI_KEY");
@@ -58,7 +85,89 @@ public sealed class AiSettingsStore
         return (Settings.ApiKey ?? "").Trim();
     }
 
-    public bool IsConfigured => Settings.Enabled && ResolveApiKey().Length > 0;
+    /// <summary>把当前选择解析成实际请求参数（内置、预设、自建模型都走这里）。</summary>
+    public AiRequestConfig ResolveRequestConfig()
+    {
+        var providerId = (Settings.Provider ?? "").Trim();
+        if (string.Equals(providerId, AiProviders.BuiltinId, StringComparison.OrdinalIgnoreCase))
+        {
+            var builtin = AiProviders.Builtin;
+            return new AiRequestConfig(
+                builtin.Id, "NovaLink 内置 GLM", builtin.BaseUrl, builtin.Model,
+                BuiltinAiKey.TryResolve() ?? "", true, false);
+        }
+
+        if (providerId.StartsWith(AiProviders.SavedPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var profile = FindProfile(providerId);
+            if (profile is not null)
+            {
+                return new AiRequestConfig(
+                    providerId,
+                    string.IsNullOrWhiteSpace(profile.Name) ? "我的模型" : profile.Name.Trim(),
+                    (profile.BaseUrl ?? "").Trim(),
+                    (profile.Model ?? "").Trim(),
+                    (profile.ApiKey ?? "").Trim(),
+                    false, true);
+            }
+
+            return new AiRequestConfig(providerId, "我的模型（已删除）", "", "", "", false, true);
+        }
+
+        var preset = AiProviders.Resolve(providerId);
+        var baseUrl = string.IsNullOrWhiteSpace(Settings.BaseUrl) ? preset.BaseUrl : Settings.BaseUrl.Trim();
+        var model = string.IsNullOrWhiteSpace(Settings.Model) ? preset.Model : Settings.Model.Trim();
+        return new AiRequestConfig(
+            preset.Id,
+            preset.IsCustom ? "自定义服务" : preset.Name,
+            baseUrl.Trim(),
+            model.Trim(),
+            ResolveApiKey(),
+            false, false);
+    }
+
+    public bool IsConfigured
+    {
+        get
+        {
+            if (!Settings.Enabled) return false;
+            var config = ResolveRequestConfig();
+            if (config.IsBuiltin) return config.ApiKey.Length > 0;
+            if (config.IsSaved) return config.BaseUrl.Length > 0 && config.Model.Length > 0;
+            return config.ApiKey.Length > 0;
+        }
+    }
+
+    public AiModelProfile? FindProfile(string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId)) return null;
+        var id = providerId.Trim();
+        if (id.StartsWith(AiProviders.SavedPrefix, StringComparison.OrdinalIgnoreCase))
+            id = id[AiProviders.SavedPrefix.Length..];
+        return Settings.Profiles.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static string SavedProviderId(string profileId) => AiProviders.SavedPrefix + profileId;
+
+    public void AddProfile(AiModelProfile profile)
+    {
+        Settings.Profiles.Add(profile);
+        Save();
+    }
+
+    public void UpdateProfile(AiModelProfile profile)
+    {
+        var index = Settings.Profiles.FindIndex(p => string.Equals(p.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) Settings.Profiles.Add(profile);
+        else Settings.Profiles[index] = profile;
+        Save();
+    }
+
+    public void RemoveProfile(string profileId)
+    {
+        Settings.Profiles.RemoveAll(p => string.Equals(p.Id, profileId, StringComparison.OrdinalIgnoreCase));
+        Save();
+    }
 
     public void Save()
     {
@@ -95,9 +204,22 @@ public sealed class AiSettingsStore
         }
     }
 
-    /// <summary>旧版 ai.json 没有 provider 字段：按地址回填，避免下拉框显示成第一个服务商。</summary>
+    /// <summary>
+    /// 旧版 ai.json 没有 Provider 字段：按地址回填；连地址都没配过（全新安装）直接用内置模型。
+    /// 已经有 Key、地址是智谱的旧配置仍会回到「智谱 GLM（用自己的 Key）」，不会被换成内置模型。
+    /// </summary>
     private static AiSettings Normalize(AiSettings settings)
     {
+        settings.Profiles ??= [];
+        settings.Profiles.RemoveAll(p => string.IsNullOrWhiteSpace(p.Id));
+        foreach (var p in settings.Profiles)
+        {
+            p.Name = (p.Name ?? "").Trim();
+            p.BaseUrl = (p.BaseUrl ?? "").Trim();
+            p.Model = (p.Model ?? "").Trim();
+            p.ApiKey = (p.ApiKey ?? "").Trim();
+        }
+
         if (string.IsNullOrWhiteSpace(settings.Provider))
             settings.Provider = AiProviders.GuessId(settings.BaseUrl);
         return settings;

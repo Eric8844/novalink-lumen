@@ -707,33 +707,62 @@ public sealed partial class SettingsPage : Page
 
     // ── AI 辅助 ────────────────────────────────────────────────────────────
 
-    /// <summary>回显 ai.json 里的配置。Key 只在本机，不进 lumen.json。</summary>
+    private bool _syncAiItems;
+
+    /// <summary>回显 ai.json 里的配置。内置模型的 Key 不在界面出现；自建模型从本机列表里取。</summary>
     private void SyncAi()
     {
         _syncAi = true;
-        EnsureAiProviderItems();
-        AiEnabledSwitch.IsOn = LumenRuntime.AiConfig.Settings.Enabled;
         var settings = LumenRuntime.AiConfig.Settings;
+        RebuildAiProviderItems(settings.Provider);
+
+        var config = LumenRuntime.AiConfig.ResolveRequestConfig();
+        AiEnabledSwitch.IsOn = settings.Enabled;
+        AiBaseUrlBox.Text = config.BaseUrl;
+        AiModelBox.Text = config.Model;
+        AiKeyBox.Password = config.IsBuiltin ? "" : (config.IsSaved ? config.ApiKey : settings.ApiKey ?? "");
+
+        var saved = LumenRuntime.AiConfig.FindProfile(settings.Provider);
         var provider = AiProviders.Resolve(settings.Provider);
-        SelectAiProvider(provider.Id);
-        AiProviderHintText.Text = provider.Hint;
-        AiBaseUrlBox.Text = settings.BaseUrl;
-        AiModelBox.Text = settings.Model;
-        AiKeyBox.Password = settings.ApiKey ?? "";
+        AiProviderHintText.Text = saved is not null
+            ? "保存在本机的模型 · " + config.DisplayName + "；可以直接切换，也可以点「编辑」改地址/模型/Key。"
+            : provider.Hint;
+
+        ApplyAiMode(config.IsBuiltin, saved is not null);
+        AiSavedHintText.Text = settings.Profiles.Count == 0
+            ? "还没有自己的模型。点「添加我的模型」填服务商地址、模型名和 Key，以后就能在列表里一键切换。"
+            : "已保存 " + settings.Profiles.Count + " 个自己的模型，从上面的服务商下拉框可以直接切换。";
+        AiKeyPathText.Text = config.IsBuiltin
+            ? "内置模型的 Key 由 NovaLink 提供，不显示、不写入 ai.json。"
+            : "Key 保存在 " + LumenRuntime.AiConfig.FilePath + "（只在本机，不会随配置导出）";
+
+        AiStatusText.Text = config.IsBuiltin
+            ? "当前使用 NovaLink 内置 GLM · " + config.Model + "，无需 Key，可以直接点「测试连接」。"
+            : LumenRuntime.Ai.IsConfigured
+                ? "已配置。崩溃/启动失败弹窗里会出现「用 AI 分析这次错误」。"
+                : "当前模型还不能用：填好 Key（或先添加自己的模型），点「保存」后再点「测试连接」。";
         _syncAi = false;
-        AiKeyPathText.Text = "Key 保存在 " + LumenRuntime.AiConfig.FilePath + "（只在本机，不会随配置导出）";
-        AiStatusText.Text = LumenRuntime.Ai.IsConfigured
-            ? "已配置。崩溃/启动失败弹窗里会出现「用 AI 分析这次错误」。"
-            : "还没有可用的 Key：选好服务商、填好 Key，点「保存」后再点「测试连接」确认。";
     }
 
-    private void EnsureAiProviderItems()
+    /// <summary>服务商下拉 = 内置模型 + 常见预设 + 用户自己保存的模型。</summary>
+    private void RebuildAiProviderItems(string selectedId)
     {
-        if (AiProviderBox.Items.Count > 0) return;
+        _syncAiItems = true;
+        AiProviderBox.Items.Clear();
         foreach (var provider in AiProviders.All)
-        {
             AiProviderBox.Items.Add(new ComboBoxItem { Content = provider.Name, Tag = provider.Id });
+
+        foreach (var profile in LumenRuntime.AiConfig.Settings.Profiles)
+        {
+            AiProviderBox.Items.Add(new ComboBoxItem
+            {
+                Content = "我的模型 · " + (string.IsNullOrWhiteSpace(profile.Name) ? profile.Model : profile.Name),
+                Tag = AiSettingsStore.SavedProviderId(profile.Id)
+            });
         }
+
+        SelectAiProvider(selectedId);
+        _syncAiItems = false;
     }
 
     private void SelectAiProvider(string id)
@@ -746,36 +775,102 @@ public sealed partial class SettingsPage : Page
                 return;
             }
         }
-        if (AiProviderBox.Items.Count > 0) AiProviderBox.SelectedIndex = 0;
+        AiProviderBox.SelectedIndex = 0;
     }
 
-    private AiProvider CurrentAiProvider()
+    private string SelectedProviderId()
     {
         return AiProviderBox.SelectedItem is ComboBoxItem { Tag: string id }
-            ? AiProviders.Resolve(id)
-            : AiProviders.Resolve(LumenRuntime.AiConfig.Settings.Provider);
+            ? id
+            : LumenRuntime.AiConfig.Settings.Provider;
+    }
+
+    /// <summary>内置模型隐藏 Key 输入、锁住地址与模型；自建模型显示「编辑/删除」。</summary>
+    private void ApplyAiMode(bool builtin, bool saved)
+    {
+        AiKeySection.Visibility = builtin ? Visibility.Collapsed : Visibility.Visible;
+        AiBuiltinBox.Visibility = builtin ? Visibility.Visible : Visibility.Collapsed;
+        AiBuiltinText.Text = "内置 Key 由 NovaLink 提供，不会显示在界面、ai.json 或插件 API 中。想用自己的 Key，请切换到其他服务商或添加「我的模型」。";
+        AiBaseUrlBox.IsReadOnly = builtin;
+        AiModelBox.IsReadOnly = builtin;
+        AiClearButton.Visibility = builtin ? Visibility.Collapsed : Visibility.Visible;
+        AiTestButton.Content = "测试连接";
+        AiEditModelButton.IsEnabled = saved;
+        AiDeleteModelButton.IsEnabled = saved;
+        AiAddModelButton.IsEnabled = true;
     }
 
     private void AiProvider_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncAi || !_ready) return;
-        var provider = CurrentAiProvider();
+        if (_syncAi || _syncAiItems || !_ready) return;
+        var id = SelectedProviderId();
+        var settings = LumenRuntime.AiConfig.Settings;
+
+        if (string.Equals(id, AiProviders.BuiltinId, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.Provider = AiProviders.BuiltinId;
+            settings.BaseUrl = AiProviders.Builtin.BaseUrl;
+            settings.Model = AiProviders.Builtin.Model;
+            LumenRuntime.AiConfig.Save();
+            _syncAi = true;
+            AiBaseUrlBox.Text = settings.BaseUrl;
+            AiModelBox.Text = settings.Model;
+            AiProviderHintText.Text = AiProviders.Builtin.Hint;
+            ApplyAiMode(true, false);
+            _syncAi = false;
+            AiStatusText.Text = "已切换到 NovaLink 内置 GLM：不用填 Key，可以直接点「测试连接」。";
+            return;
+        }
+
+        var saved = LumenRuntime.AiConfig.FindProfile(id);
+        if (saved is not null)
+        {
+            settings.Provider = AiSettingsStore.SavedProviderId(saved.Id);
+            settings.BaseUrl = saved.BaseUrl;
+            settings.Model = saved.Model;
+            settings.ApiKey = saved.ApiKey;
+            LumenRuntime.AiConfig.Save();
+            _syncAi = true;
+            AiBaseUrlBox.Text = saved.BaseUrl;
+            AiModelBox.Text = saved.Model;
+            AiKeyBox.Password = saved.ApiKey;
+            AiProviderHintText.Text = "已切换到自己的模型 · " + saved.Name + "。";
+            ApplyAiMode(false, true);
+            _syncAi = false;
+            AiStatusText.Text = "已切换到「" + saved.Name + "」，可以直接点「测试连接」。";
+            return;
+        }
+
+        var provider = AiProviders.Resolve(id);
+        settings.Provider = provider.Id;
+        if (!provider.IsCustom)
+        {
+            settings.BaseUrl = provider.BaseUrl;
+            settings.Model = provider.Model;
+        }
+        LumenRuntime.AiConfig.Save();
+
+        _syncAi = true;
         AiProviderHintText.Text = provider.Hint;
+        ApplyAiMode(false, false);
         if (!provider.IsCustom)
         {
             AiBaseUrlBox.Text = provider.BaseUrl;
             AiModelBox.Text = provider.Model;
-            AiStatusText.Text = "已选择 " + provider.Name + "：填入该服务商的 API Key 后点「保存」，再点「测试连接」。";
         }
         else
         {
             // 切到自定义时，清掉上一个服务商自动带出的默认值，避免把 A 的地址/模型直接发给 B。
-            if (AiProviders.All.Any(p => !p.IsCustom && string.Equals(p.BaseUrl, (AiBaseUrlBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
+            if (AiProviders.All.Any(p => !p.IsCustom && !p.IsBuiltin && string.Equals(p.BaseUrl, (AiBaseUrlBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
                 AiBaseUrlBox.Text = "";
-            if (AiProviders.All.Any(p => !p.IsCustom && string.Equals(p.Model, (AiModelBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
+            if (AiProviders.All.Any(p => !p.IsCustom && !p.IsBuiltin && string.Equals(p.Model, (AiModelBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
                 AiModelBox.Text = "";
-            AiStatusText.Text = "自定义服务：填入接口地址、模型名与该服务商的 API Key，然后点「保存」。";
         }
+        _syncAi = false;
+
+        AiStatusText.Text = provider.IsCustom
+            ? "自定义服务：填入接口地址、模型名与该服务商的 API Key，然后点「保存」。"
+            : "已选择 " + provider.Name + "：填入该服务商的 API Key 后点「保存」，再点「测试连接」。";
     }
 
     private void AiEnabled_Toggled(object sender, RoutedEventArgs e)
@@ -791,41 +886,138 @@ public sealed partial class SettingsPage : Page
     private void SaveAi_Click(object sender, RoutedEventArgs e)
     {
         var settings = LumenRuntime.AiConfig.Settings;
-        var provider = CurrentAiProvider();
-        settings.Provider = provider.Id;
-        settings.ApiKey = AiKeyBox.Password.Trim();
         settings.Enabled = AiEnabledSwitch.IsOn;
+
+        if (string.Equals(SelectedProviderId(), AiProviders.BuiltinId, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.Provider = AiProviders.BuiltinId;
+            settings.BaseUrl = AiProviders.Builtin.BaseUrl;
+            settings.Model = AiProviders.Builtin.Model;
+            LumenRuntime.AiConfig.Save();
+            AiBaseUrlBox.Text = settings.BaseUrl;
+            AiModelBox.Text = settings.Model;
+            AiStatusText.Text = "已保存。当前使用 NovaLink 内置 GLM，不需要 Key，可以直接点「测试连接」。";
+            return;
+        }
+
+        var saved = LumenRuntime.AiConfig.FindProfile(SelectedProviderId());
+        settings.Provider = saved is not null
+            ? AiSettingsStore.SavedProviderId(saved.Id)
+            : AiProviders.Resolve(SelectedProviderId()).Id;
+        settings.ApiKey = AiKeyBox.Password.Trim();
+
         var baseUrl = (AiBaseUrlBox.Text ?? "").Trim();
-        settings.BaseUrl = baseUrl.Length == 0 ? provider.BaseUrl : baseUrl;
         var model = (AiModelBox.Text ?? "").Trim();
-        settings.Model = model.Length == 0 ? provider.Model : model;
+        settings.BaseUrl = baseUrl.Length == 0 && saved is not null ? saved.BaseUrl : baseUrl;
+        settings.Model = model.Length == 0 && saved is not null ? saved.Model : model;
+
+        LumenRuntime.AiConfig.Save();
         AiBaseUrlBox.Text = settings.BaseUrl;
         AiModelBox.Text = settings.Model;
-        LumenRuntime.AiConfig.Save();
-        if (settings.ApiKey.Length == 0)
-            AiStatusText.Text = "已保存，但 Key 是空的：填好 Key 才能使用 AI 分析。";
-        else if (settings.BaseUrl.Length == 0 || settings.Model.Length == 0)
+
+        if (settings.BaseUrl.Length == 0 || settings.Model.Length == 0)
             AiStatusText.Text = "已保存，但接口地址或模型名是空的：补齐后才能使用 AI 分析。";
+        else if (settings.ApiKey.Length == 0 && !(saved is not null))
+            AiStatusText.Text = "已保存，但 Key 是空的：填好 Key 才能使用 AI 分析，或切换到内置模型。";
         else
             AiStatusText.Text = "已保存到本机。可以点「测试连接」验证，或在崩溃弹窗里直接使用。";
     }
 
     private void ClearAiKey_Click(object sender, RoutedEventArgs e)
     {
+        if (string.Equals(SelectedProviderId(), AiProviders.BuiltinId, StringComparison.OrdinalIgnoreCase))
+        {
+            AiStatusText.Text = "当前是内置模型，不需要 Key，也没有可清除的 Key。";
+            return;
+        }
         LumenRuntime.AiConfig.Settings.ApiKey = "";
         AiKeyBox.Password = "";
         LumenRuntime.AiConfig.Save();
         AiStatusText.Text = "已清除本机保存的 Key。";
     }
 
+    private async void AddAiModel_Click(object sender, RoutedEventArgs e)
+    {
+        var profile = await AiModelDialog.ShowAsync(null);
+        if (profile is null) return;
+
+        LumenRuntime.AiConfig.AddProfile(profile);
+        var settings = LumenRuntime.AiConfig.Settings;
+        settings.Provider = AiSettingsStore.SavedProviderId(profile.Id);
+        settings.BaseUrl = profile.BaseUrl;
+        settings.Model = profile.Model;
+        settings.ApiKey = profile.ApiKey;
+        LumenRuntime.AiConfig.Save();
+
+        SyncAi();
+        AiStatusText.Text = "已添加「" + profile.Name + "」并切换到它，可以直接点「测试连接」。";
+    }
+
+    private async void EditAiModel_Click(object sender, RoutedEventArgs e)
+    {
+        var profile = LumenRuntime.AiConfig.FindProfile(SelectedProviderId());
+        if (profile is null)
+        {
+            AiStatusText.Text = "先在服务商下拉里选中一个「我的模型」，再点「编辑」。";
+            return;
+        }
+
+        var updated = await AiModelDialog.ShowAsync(profile);
+        if (updated is null) return;
+
+        LumenRuntime.AiConfig.UpdateProfile(updated);
+        var settings = LumenRuntime.AiConfig.Settings;
+        if (string.Equals(settings.Provider, AiSettingsStore.SavedProviderId(updated.Id), StringComparison.OrdinalIgnoreCase))
+        {
+            settings.BaseUrl = updated.BaseUrl;
+            settings.Model = updated.Model;
+            settings.ApiKey = updated.ApiKey;
+            LumenRuntime.AiConfig.Save();
+        }
+        SyncAi();
+        AiStatusText.Text = "已更新「" + updated.Name + "」。";
+    }
+
+    private async void DeleteAiModel_Click(object sender, RoutedEventArgs e)
+    {
+        var profile = LumenRuntime.AiConfig.FindProfile(SelectedProviderId());
+        if (profile is null)
+        {
+            AiStatusText.Text = "先在服务商下拉里选中一个「我的模型」，再点「删除」。";
+            return;
+        }
+
+        var modal = GlassModal.Show("删除模型", "只删除本机保存的这条模型配置，不会影响服务商那边的 Key。", 440);
+        modal.Body.Children.Add(new TextBlock
+        {
+            Text = profile.Name,
+            FontSize = 14,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = ThemeManager.BrushText
+        });
+        modal.PrimaryText = "删除";
+        modal.SecondaryText = "取消";
+        var confirmed = false;
+        modal.PrimaryInvoked = () => { confirmed = true; modal.Close(); return Task.CompletedTask; };
+        await modal.WaitAsync();
+        if (!confirmed) return;
+
+        LumenRuntime.AiConfig.RemoveProfile(profile.Id);
+        LumenRuntime.AiConfig.Settings.Provider = AiProviders.BuiltinId;
+        LumenRuntime.AiConfig.Settings.BaseUrl = AiProviders.Builtin.BaseUrl;
+        LumenRuntime.AiConfig.Settings.Model = AiProviders.Builtin.Model;
+        LumenRuntime.AiConfig.Save();
+        SyncAi();
+        AiStatusText.Text = "已删除「" + profile.Name + "」，并切回内置模型。";
+    }
+
     private async void TestAi_Click(object sender, RoutedEventArgs e)
     {
         // 先按当前输入保存，避免「测的是旧 Key」。
         SaveAi_Click(sender, e);
-        var provider = CurrentAiProvider();
-        var model = LumenRuntime.AiConfig.Settings.Model;
+        var config = LumenRuntime.AiConfig.ResolveRequestConfig();
         AiTestButton.IsEnabled = false;
-        AiStatusText.Text = "正在连接 " + provider.Name + " · " + model + "…";
+        AiStatusText.Text = "正在连接 " + config.DisplayName + " · " + config.Model + "…";
         var started = DateTime.UtcNow;
         var result = await LumenRuntime.Ai.AnalyzeAsync(new AiErrorRequest(
             "连接测试",
@@ -841,7 +1033,7 @@ public sealed partial class SettingsPage : Page
         if (result.Ok)
         {
             var text = result.Text.Length > 120 ? result.Text[..120] + "…" : result.Text;
-            AiStatusText.Text = "连接成功（" + provider.Name + " · " + model + "，" + seconds.ToString("F1") + " 秒）：" + text.Replace("\n", " ");
+            AiStatusText.Text = "连接成功（" + config.DisplayName + " · " + config.Model + "，" + seconds.ToString("F1") + " 秒）：" + text.Replace("\n", " ");
         }
         else
         {
