@@ -53,7 +53,7 @@ public sealed class ErrorAiService
         if (string.IsNullOrWhiteSpace(key))
             return AiAnalysisResult.Fail("还没有配置 API Key：设置 → AI 辅助 → 填入智谱 API Key。");
 
-        var model = string.IsNullOrWhiteSpace(_settings.Settings.Model) ? "glm-4.7-flash" : _settings.Settings.Model.Trim();
+        var model = string.IsNullOrWhiteSpace(_settings.Settings.Model) ? "glm-4-flash-250414" : _settings.Settings.Model.Trim();
         var baseUrl = string.IsNullOrWhiteSpace(_settings.Settings.BaseUrl)
             ? "https://open.bigmodel.cn/api/paas/v4"
             : _settings.Settings.BaseUrl.Trim().TrimEnd('/');
@@ -148,7 +148,7 @@ public sealed class ErrorAiService
         if (status == 429 || code == "1305")
             return "模型现在访问量过大（" + (message ?? "请稍后再试") + "），过一会儿再点一次。";
         if (status == 400 || code == "1211")
-            return "模型名或请求参数不对：" + (message ?? "请检查「模型」是否为 glm-4.7-flash。");
+            return "模型名或请求参数不对：" + (message ?? "请检查「模型」是否为 glm-4-flash-250414。");
         if (status >= 500)
             return "智谱服务端暂时出错（HTTP " + status + "），稍后再试。";
         return "AI 请求失败（HTTP " + status + "）：" + (message ?? "未知错误");

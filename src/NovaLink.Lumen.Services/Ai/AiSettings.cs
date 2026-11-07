@@ -16,7 +16,7 @@ public sealed class AiSettings
     public string ApiKey { get; set; } = "";
 
     /// <summary>模型名，默认 GLM-4.7-Flash。</summary>
-    public string Model { get; set; } = "glm-4.7-flash";
+    public string Model { get; set; } = "glm-4-flash-250414";
 
     /// <summary>OpenAI 兼容的 v4 接口根地址。</summary>
     public string BaseUrl { get; set; } = "https://open.bigmodel.cn/api/paas/v4";

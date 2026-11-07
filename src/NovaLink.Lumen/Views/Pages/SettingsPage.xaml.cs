@@ -737,7 +737,7 @@ public sealed partial class SettingsPage : Page
         settings.ApiKey = AiKeyBox.Password.Trim();
         settings.Enabled = AiEnabledSwitch.IsOn;
         var model = (AiModelBox.Text ?? "").Trim();
-        settings.Model = model.Length == 0 ? "glm-4.7-flash" : model;
+        settings.Model = model.Length == 0 ? "glm-4-flash-250414" : model;
         AiModelBox.Text = settings.Model;
         LumenRuntime.AiConfig.Save();
         AiStatusText.Text = LumenRuntime.Ai.IsConfigured

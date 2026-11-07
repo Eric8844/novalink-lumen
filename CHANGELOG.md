@@ -11,7 +11,7 @@
 - 错误中文化：常见 Launcher/Minecraft 报错（内存不足、Java 版本不匹配、原生库加载失败、端口占用、文件校验失败等）映射为中文建议，弹窗与日志里原样保留英文原文便于搜索
 - 设置 → 游戏与 Java 新增「游戏内高性能优化」开关：启动时注入 G1GC 与内存参数并提升进程优先级；若本次启动过程中游戏崩溃，下次启动自动关闭该开关并在设置页给出横幅说明（附【清除提示】），不会改动存档与模组
 - 发现页新增「服务器」分段：像寻找模组一样的三列卡片目录，数据来自 minecraftservers.org 公开目录（hero 卡搜索 + 类型 chips + 每页 20 台 + 加载更多），同时保留「同一局域网」扫描与「我的收藏」；卡片上的在线人数来自目录，延迟与 MOTD 由启动器实测回填
-- AI 辅助分析错误（默认开启按钮，Key 需自己填）：设置 → AI 辅助 可填智谱开放平台 API Key 与模型名，调用 OpenAI 兼容接口 `/api/paas/v4/chat/completions`；崩溃 / 启动失败弹窗新增【用 AI 分析这次错误】，**只有点击才发送**，发送前自动隐去 `--accessToken`、`--uuid`、`access_token`、`session`、`api_key`、`Bearer`、Windows 用户名与 UUID，只带最近 120 行日志；结果直接显示在弹窗内（可选中、可复制、可重新分析），不另开弹窗；Key 只存本机 `LauncherData\ai.json`，不写进 lumen.json、不随配置导出、不进仓库，也支持环境变量 `NOVALINK_AI_KEY` 覆盖；Key 无效 / 额度不足（1113）/ 限流（1305）/ 5xx 都映射为中文原因
+- AI 辅助分析错误（默认开启按钮，Key 需自己填）：设置 → AI 辅助 可填智谱开放平台 API Key 与模型名（默认 GLM-4-Flash-250414），调用 OpenAI 兼容接口 `/api/paas/v4/chat/completions`；崩溃 / 启动失败弹窗新增【用 AI 分析这次错误】，**只有点击才发送**，发送前自动隐去 `--accessToken`、`--uuid`、`access_token`、`session`、`api_key`、`Bearer`、Windows 用户名与 UUID，只带最近 120 行日志；结果直接显示在弹窗内（可选中、可复制、可重新分析），不另开弹窗；Key 只存本机 `LauncherData\ai.json`，不写进 lumen.json、不随配置导出、不进仓库，也支持环境变量 `NOVALINK_AI_KEY` 覆盖；Key 无效 / 额度不足（1113）/ 限流（1305）/ 5xx 都映射为中文原因
 
 ### 修复
 
