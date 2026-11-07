@@ -761,7 +761,7 @@
                             <StackPanel Spacing="14">
                                 <TextBlock Text="AI 辅助" Style="{StaticResource TextSectionTitle}" />
                                 <TextBlock Style="{StaticResource TextBody}" TextWrapping="Wrap"
-                                           Text="游戏崩溃或启动失败时，可以点弹窗里的「用 AI 分析这次错误」，由智谱 GLM-4-Flash 根据诊断和日志尾部给出可能原因与处理步骤。只在你点击时才发送，不会自动上传。" />
+                                           Text="游戏崩溃或启动失败时，启动器可以把诊断和日志尾部交给你选择的 AI 服务分析，给出可能的原因与处理步骤。只有点「用 AI 分析这次错误」时才会发送，平时不会上传任何内容。" />
 
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
@@ -779,33 +779,47 @@
                                 </Grid>
 
                                 <StackPanel Spacing="6">
+                                    <TextBlock Text="服务商" FontSize="13" FontWeight="SemiBold" />
+                                    <ComboBox x:Name="AiProviderBox" Height="40" HorizontalAlignment="Stretch"
+                                              Foreground="{StaticResource BrushText}" Background="{StaticResource BrushField}"
+                                              BorderBrush="{StaticResource BrushFieldBorder}"
+                                              AutomationProperties.AutomationId="SettingsAiProvider"
+                                              SelectionChanged="AiProvider_Changed" />
+                                    <TextBlock x:Name="AiProviderHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel Spacing="6">
                                     <TextBlock Text="API Key" FontSize="13" FontWeight="SemiBold" />
                                     <PasswordBox x:Name="AiKeyBox" Height="40" CornerRadius="10"
                                                  AutomationProperties.AutomationId="SettingsAiKey"
                                                  PasswordRevealMode="Peek"
-                                                 PlaceholderText="智谱开放平台（open.bigmodel.cn）的 API Key" />
+                                                 PlaceholderText="粘贴该服务商控制台里的 API Key" />
                                     <TextBlock x:Name="AiKeyPathText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
                                 </StackPanel>
 
-                                <Grid ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="6">
-                                        <TextBlock Text="模型" FontSize="13" FontWeight="SemiBold" />
-                                        <TextBox x:Name="AiModelBox" Style="{StaticResource FieldBox}"
-                                                 AutomationProperties.AutomationId="SettingsAiModel"
-                                                 PlaceholderText="glm-4-flash-250414" />
-                                    </StackPanel>
-                                    <Button x:Name="AiTestButton" Grid.Column="1" Content="测试连接"
-                                            Style="{StaticResource GhostButton}" Height="40" Padding="14,0"
-                                            VerticalAlignment="Bottom" Click="TestAi_Click" />
-                                </Grid>
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="接口地址" FontSize="13" FontWeight="SemiBold" />
+                                    <TextBox x:Name="AiBaseUrlBox" Style="{StaticResource FieldBox}"
+                                             AutomationProperties.AutomationId="SettingsAiBaseUrl"
+                                             PlaceholderText="https://.../v1" />
+                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                               Text="填服务商文档里的 OpenAI 兼容地址，通常以 /v1 结尾；也可以直接粘完整的 .../chat/completions 地址。切换服务商时会自动填入该服务商的默认地址。" />
+                                </StackPanel>
+
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="模型" FontSize="13" FontWeight="SemiBold" />
+                                    <TextBox x:Name="AiModelBox" Style="{StaticResource FieldBox}"
+                                             AutomationProperties.AutomationId="SettingsAiModel"
+                                             PlaceholderText="服务商文档里的模型名" />
+                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                               Text="不同服务商的模型名不一样，并且 Key 不能跨服务商使用。" />
+                                </StackPanel>
 
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <Button x:Name="AiSaveButton" Content="保存" Style="{StaticResource AccentButton}"
                                             Height="38" Padding="18,0" Click="SaveAi_Click" />
+                                    <Button x:Name="AiTestButton" Content="测试连接" Style="{StaticResource GhostButton}"
+                                            Height="38" Padding="14,0" Click="TestAi_Click" />
                                     <Button x:Name="AiClearButton" Content="清除 Key" Style="{StaticResource GhostButton}"
                                             Height="38" Padding="14,0" Click="ClearAiKey_Click" />
                                 </StackPanel>
@@ -815,7 +829,7 @@
                                 <Border Padding="12,10" CornerRadius="12" Background="{StaticResource BrushFillSubtle}"
                                         BorderBrush="{StaticResource BrushBorderSubtle}" BorderThickness="1">
                                     <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
-                                               Text="隐私：发送前会隐去 --accessToken、会话令牌、UUID 与 Windows 用户名；只发送最近 120 行日志，不发送完整日志和账号信息。Key 保存在本机 ai.json，不写进 lumen.json，不会随配置导出。" />
+                                               Text="隐私：发送前会隐去 --accessToken、会话令牌、UUID 与 Windows 用户名；只发送最近 120 行日志，不发送完整日志和账号信息。Key 只保存在本机 ai.json，不写进 lumen.json，不会随配置导出。" />
                                 </Border>
                             </StackPanel>
                         </Border>

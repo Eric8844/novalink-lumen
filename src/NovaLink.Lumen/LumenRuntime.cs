@@ -57,7 +57,7 @@ public static class LumenRuntime
     /// <summary>AI 错误分析的本地配置（&lt;DataRoot&gt;\ai.json，独立于 lumen.json）。</summary>
     public static AiSettingsStore AiConfig { get; private set; } = null!;
 
-    /// <summary>调用 GLM 分析崩溃/启动失败的服务；未配置 Key 时调用会返回中文提示。</summary>
+    /// <summary>调用用户配置的 AI 服务分析崩溃/启动失败；未配置 Key 时调用会返回中文提示。</summary>
     public static ErrorAiService Ai { get; private set; } = null!;
 
     /// <summary>

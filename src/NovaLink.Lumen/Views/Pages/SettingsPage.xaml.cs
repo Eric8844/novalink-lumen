@@ -711,14 +711,71 @@ public sealed partial class SettingsPage : Page
     private void SyncAi()
     {
         _syncAi = true;
+        EnsureAiProviderItems();
         AiEnabledSwitch.IsOn = LumenRuntime.AiConfig.Settings.Enabled;
-        AiModelBox.Text = LumenRuntime.AiConfig.Settings.Model;
-        AiKeyBox.Password = LumenRuntime.AiConfig.Settings.ApiKey ?? "";
+        var settings = LumenRuntime.AiConfig.Settings;
+        var provider = AiProviders.Resolve(settings.Provider);
+        SelectAiProvider(provider.Id);
+        AiProviderHintText.Text = provider.Hint;
+        AiBaseUrlBox.Text = settings.BaseUrl;
+        AiModelBox.Text = settings.Model;
+        AiKeyBox.Password = settings.ApiKey ?? "";
         _syncAi = false;
         AiKeyPathText.Text = "Key 保存在 " + LumenRuntime.AiConfig.FilePath + "（只在本机，不会随配置导出）";
         AiStatusText.Text = LumenRuntime.Ai.IsConfigured
             ? "已配置。崩溃/启动失败弹窗里会出现「用 AI 分析这次错误」。"
-            : "还没有可用的 Key：填好点「保存」，再点「测试连接」确认。";
+            : "还没有可用的 Key：选好服务商、填好 Key，点「保存」后再点「测试连接」确认。";
+    }
+
+    private void EnsureAiProviderItems()
+    {
+        if (AiProviderBox.Items.Count > 0) return;
+        foreach (var provider in AiProviders.All)
+        {
+            AiProviderBox.Items.Add(new ComboBoxItem { Content = provider.Name, Tag = provider.Id });
+        }
+    }
+
+    private void SelectAiProvider(string id)
+    {
+        foreach (var item in AiProviderBox.Items)
+        {
+            if (item is ComboBoxItem { Tag: string tag } && string.Equals(tag, id, StringComparison.OrdinalIgnoreCase))
+            {
+                AiProviderBox.SelectedItem = item;
+                return;
+            }
+        }
+        if (AiProviderBox.Items.Count > 0) AiProviderBox.SelectedIndex = 0;
+    }
+
+    private AiProvider CurrentAiProvider()
+    {
+        return AiProviderBox.SelectedItem is ComboBoxItem { Tag: string id }
+            ? AiProviders.Resolve(id)
+            : AiProviders.Resolve(LumenRuntime.AiConfig.Settings.Provider);
+    }
+
+    private void AiProvider_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncAi || !_ready) return;
+        var provider = CurrentAiProvider();
+        AiProviderHintText.Text = provider.Hint;
+        if (!provider.IsCustom)
+        {
+            AiBaseUrlBox.Text = provider.BaseUrl;
+            AiModelBox.Text = provider.Model;
+            AiStatusText.Text = "已选择 " + provider.Name + "：填入该服务商的 API Key 后点「保存」，再点「测试连接」。";
+        }
+        else
+        {
+            // 切到自定义时，清掉上一个服务商自动带出的默认值，避免把 A 的地址/模型直接发给 B。
+            if (AiProviders.All.Any(p => !p.IsCustom && string.Equals(p.BaseUrl, (AiBaseUrlBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
+                AiBaseUrlBox.Text = "";
+            if (AiProviders.All.Any(p => !p.IsCustom && string.Equals(p.Model, (AiModelBox.Text ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
+                AiModelBox.Text = "";
+            AiStatusText.Text = "自定义服务：填入接口地址、模型名与该服务商的 API Key，然后点「保存」。";
+        }
     }
 
     private void AiEnabled_Toggled(object sender, RoutedEventArgs e)
@@ -734,15 +791,23 @@ public sealed partial class SettingsPage : Page
     private void SaveAi_Click(object sender, RoutedEventArgs e)
     {
         var settings = LumenRuntime.AiConfig.Settings;
+        var provider = CurrentAiProvider();
+        settings.Provider = provider.Id;
         settings.ApiKey = AiKeyBox.Password.Trim();
         settings.Enabled = AiEnabledSwitch.IsOn;
+        var baseUrl = (AiBaseUrlBox.Text ?? "").Trim();
+        settings.BaseUrl = baseUrl.Length == 0 ? provider.BaseUrl : baseUrl;
         var model = (AiModelBox.Text ?? "").Trim();
-        settings.Model = model.Length == 0 ? "glm-4-flash-250414" : model;
+        settings.Model = model.Length == 0 ? provider.Model : model;
+        AiBaseUrlBox.Text = settings.BaseUrl;
         AiModelBox.Text = settings.Model;
         LumenRuntime.AiConfig.Save();
-        AiStatusText.Text = LumenRuntime.Ai.IsConfigured
-            ? "已保存到本机。可以点「测试连接」验证，或在崩溃弹窗里直接使用。"
-            : "已保存，但 Key 是空的：填好 Key 才能使用 AI 分析。";
+        if (settings.ApiKey.Length == 0)
+            AiStatusText.Text = "已保存，但 Key 是空的：填好 Key 才能使用 AI 分析。";
+        else if (settings.BaseUrl.Length == 0 || settings.Model.Length == 0)
+            AiStatusText.Text = "已保存，但接口地址或模型名是空的：补齐后才能使用 AI 分析。";
+        else
+            AiStatusText.Text = "已保存到本机。可以点「测试连接」验证，或在崩溃弹窗里直接使用。";
     }
 
     private void ClearAiKey_Click(object sender, RoutedEventArgs e)
@@ -757,8 +822,10 @@ public sealed partial class SettingsPage : Page
     {
         // 先按当前输入保存，避免「测的是旧 Key」。
         SaveAi_Click(sender, e);
+        var provider = CurrentAiProvider();
+        var model = LumenRuntime.AiConfig.Settings.Model;
         AiTestButton.IsEnabled = false;
-        AiStatusText.Text = "正在连接 " + LumenRuntime.AiConfig.Settings.Model + "…";
+        AiStatusText.Text = "正在连接 " + provider.Name + " · " + model + "…";
         var started = DateTime.UtcNow;
         var result = await LumenRuntime.Ai.AnalyzeAsync(new AiErrorRequest(
             "连接测试",
@@ -774,7 +841,7 @@ public sealed partial class SettingsPage : Page
         if (result.Ok)
         {
             var text = result.Text.Length > 120 ? result.Text[..120] + "…" : result.Text;
-            AiStatusText.Text = "连接成功（" + LumenRuntime.AiConfig.Settings.Model + "，" + seconds.ToString("F1") + " 秒）：" + text.Replace("\n", " ");
+            AiStatusText.Text = "连接成功（" + provider.Name + " · " + model + "，" + seconds.ToString("F1") + " 秒）：" + text.Replace("\n", " ");
         }
         else
         {

@@ -224,7 +224,7 @@ public static class CrashDialog
     }
 
     /// <summary>
-    /// 崩溃弹窗里的「AI 分析」：用户点一下才把脱敏后的诊断与日志尾部发给智谱 GLM。
+    /// 崩溃弹窗里的「AI 分析」：用户点一下才把脱敏后的诊断与日志尾部发给设置里选择的 AI 服务。
     /// 模型调用失败时只在本区域显示中文原因，不弹第二个弹窗（弹窗单例，会互相抢占）。
     /// </summary>
     private static void AppendAiSection(GlassModal modal, string instanceName, CrashDiagnosis? diagnosis, string? message,
@@ -247,8 +247,8 @@ public static class CrashDialog
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(analyze, "CrashAiAnalyze");
         row.Children.Add(analyze);
         var hint = Text(LumenRuntime.Ai.IsConfigured
-            ? "把脱敏后的诊断与最近 " + tail.Count + " 行日志发给智谱 GLM，不含令牌、UUID 和用户名。"
-            : "还没有配置 API Key：设置 → AI 辅助。", 11.5, false, ThemeManager.TextSecondary);
+            ? "把脱敏后的诊断与最近 " + tail.Count + " 行日志发给设置里选择的 AI 服务，不含令牌、UUID 和用户名。"
+            : "还没有配置 AI 服务：设置 → AI 辅助。", 11.5, false, ThemeManager.TextSecondary);
         hint.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(hint);
         section.Children.Add(row);

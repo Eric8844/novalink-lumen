@@ -12,13 +12,16 @@ public sealed class AiSettings
     /// <summary>总开关；关闭后崩溃弹窗不出现「AI 分析」按钮。</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>智谱开放平台的 API Key（Bearer）。也可以用它本地的 NOVALINK_AI_KEY 环境变量覆盖。</summary>
+    /// <summary>当前选择的服务商预设 id（见 AiProviders），只影响设置页回显，实际请求用 BaseUrl/Model。旧版没有该字段，读取时按 BaseUrl 回填。</summary>
+    public string Provider { get; set; } = "";
+
+    /// <summary>服务商控制台里的 API Key（Bearer）。也可以用它本地的 NOVALINK_AI_KEY 环境变量覆盖。</summary>
     public string ApiKey { get; set; } = "";
 
-    /// <summary>模型名，默认 GLM-4.7-Flash。</summary>
+    /// <summary>模型名，默认 GLM-4-Flash；换服务商时由设置页填入对应默认值。</summary>
     public string Model { get; set; } = "glm-4-flash-250414";
 
-    /// <summary>OpenAI 兼容的 v4 接口根地址。</summary>
+    /// <summary>OpenAI 兼容接口地址（一般以 /v1 结尾，也可以直接填 .../chat/completions）。</summary>
     public string BaseUrl { get; set; } = "https://open.bigmodel.cn/api/paas/v4";
 
     /// <summary>一次分析最多带上多少行日志尾部。</summary>
@@ -80,14 +83,23 @@ public sealed class AiSettingsStore
     {
         try
         {
-            if (!File.Exists(_file)) return new AiSettings();
+            if (!File.Exists(_file)) return Normalize(new AiSettings());
             var text = File.ReadAllText(_file);
-            return JsonSerializer.Deserialize<AiSettings>(text, JsonOptions) ?? new AiSettings();
+            var settings = JsonSerializer.Deserialize<AiSettings>(text, JsonOptions) ?? new AiSettings();
+            return Normalize(settings);
         }
         catch (Exception ex)
         {
             AppLog.Error("ai", "读取 ai.json 失败，使用默认配置", ex);
-            return new AiSettings();
+            return Normalize(new AiSettings());
         }
+    }
+
+    /// <summary>旧版 ai.json 没有 provider 字段：按地址回填，避免下拉框显示成第一个服务商。</summary>
+    private static AiSettings Normalize(AiSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(settings.Provider))
+            settings.Provider = AiProviders.GuessId(settings.BaseUrl);
+        return settings;
     }
 }

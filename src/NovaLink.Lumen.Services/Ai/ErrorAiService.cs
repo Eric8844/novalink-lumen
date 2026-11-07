@@ -25,7 +25,7 @@ public sealed record AiAnalysisResult(bool Ok, string Text, string? Error)
 }
 
 /// <summary>
-/// 调用智谱开放平台（OpenAI 兼容 v4 接口）让 GLM 分析启动器/游戏错误。
+/// 调用用户配置的 OpenAI 兼容服务（智谱 GLM、OpenAI、DeepSeek、Kimi、通义等）分析启动器/游戏错误。
 /// 只发送脱敏后的诊断与日志尾部，不发送账号、令牌、UUID 或完整日志。
 /// </summary>
 public sealed class ErrorAiService
@@ -51,13 +51,14 @@ public sealed class ErrorAiService
 
         var key = _settings.ResolveApiKey();
         if (string.IsNullOrWhiteSpace(key))
-            return AiAnalysisResult.Fail("还没有配置 API Key：设置 → AI 辅助 → 填入智谱 API Key。");
+            return AiAnalysisResult.Fail("还没有配置 API Key：打开 设置 → AI 辅助，选择服务商并填入对应的 API Key。");
 
-        var model = string.IsNullOrWhiteSpace(_settings.Settings.Model) ? "glm-4-flash-250414" : _settings.Settings.Model.Trim();
-        var baseUrl = string.IsNullOrWhiteSpace(_settings.Settings.BaseUrl)
-            ? "https://open.bigmodel.cn/api/paas/v4"
-            : _settings.Settings.BaseUrl.Trim().TrimEnd('/');
-        var endpoint = baseUrl + "/chat/completions";
+        var provider = AiProviders.Resolve(_settings.Settings.Provider);
+        var model = string.IsNullOrWhiteSpace(_settings.Settings.Model) ? provider.Model : _settings.Settings.Model.Trim();
+        var baseUrl = string.IsNullOrWhiteSpace(_settings.Settings.BaseUrl) ? provider.BaseUrl : _settings.Settings.BaseUrl.Trim();
+        var endpoint = NormalizeEndpoint(baseUrl);
+        if (string.IsNullOrEmpty(endpoint))
+            return AiAnalysisResult.Fail("接口地址是空的：设置 → AI 辅助 → 填写服务商提供的接口地址。");
 
         var lines = AiLogSanitizer.Tail(request.LogTail, _settings.Settings.MaxLogLines);
         var payload = new ChatRequest
@@ -114,13 +115,22 @@ public sealed class ErrorAiService
         catch (HttpRequestException ex)
         {
             AppLog.Warn(LogArea, "AI 分析网络错误：" + ex.Message);
-            return AiAnalysisResult.Fail("连接不上智谱服务器，请检查网络（或代理）后重试。");
+            return AiAnalysisResult.Fail("连接不上 AI 服务，请检查网络、代理，或确认接口地址填写正确。");
         }
         catch (Exception ex)
         {
             AppLog.Error(LogArea, "AI 分析异常", ex);
             return AiAnalysisResult.Fail(ErrorTranslator.Describe(ex));
         }
+    }
+
+    /// <summary>用户可能只填到 /v1，也可能直接粘完整 /chat/completions；两种都接受。</summary>
+    private static string? NormalizeEndpoint(string raw)
+    {
+        var url = (raw ?? "").Trim().TrimEnd('/');
+        if (url.Length == 0) return null;
+        if (url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return url;
+        return url + "/chat/completions";
     }
 
     private static string DescribeHttpError(int status, string body)
@@ -144,13 +154,13 @@ public sealed class ErrorAiService
         if (status == 401 || status == 403 || code is "1000" or "1001" or "1002" or "1003")
             return "API Key 无效或没有权限，请在 设置 → AI 辅助 里重新填写。";
         if (code == "1113")
-            return "智谱账户余额不足或没有可用资源包：请到 open.bigmodel.cn 充值，或领取该模型的免费额度后再试。";
+            return "账户余额不足或没有可用额度：请到服务商控制台充值，或换一个有免费额度的模型后再试。";
         if (status == 429 || code == "1305")
-            return "模型现在访问量过大（" + (message ?? "请稍后再试") + "），过一会儿再点一次。";
+            return "请求太频繁或访问量过大（" + (message ?? "请稍后再试") + "），过一会儿再点一次。";
         if (status == 400 || code == "1211")
-            return "模型名或请求参数不对：" + (message ?? "请检查「模型」是否为 glm-4-flash-250414。");
+            return "模型名或请求参数不对：" + (message ?? "请检查「模型」名称是否与服务商文档一致。");
         if (status >= 500)
-            return "智谱服务端暂时出错（HTTP " + status + "），稍后再试。";
+            return "AI 服务端暂时出错（HTTP " + status + "），稍后再试。";
         return "AI 请求失败（HTTP " + status + "）：" + (message ?? "未知错误");
     }
 
