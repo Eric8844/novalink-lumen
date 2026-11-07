@@ -66,6 +66,14 @@
                             <TextBlock Text="实验性" FontSize="13.5" />
                         </StackPanel>
                     </Button>
+                    <Button x:Name="CategoryAi" Tag="ai" Click="Category_Click"
+                            Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left" Padding="14,0" Height="46">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE99A;" FontSize="16" />
+                            <TextBlock Text="AI 辅助" FontSize="13.5" />
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="CategoryAbout" Tag="about" Click="Category_Click"
                             Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left" Padding="14,0" Height="46">
@@ -744,6 +752,71 @@
                                            Text="实验性功能默认关闭。关闭时启动器不会加载任何插件：发现页的「启动器插件」商店、设置里的「插件」页与插件导航都不会出现，插件留在磁盘上的文件与设置不会被删除。" />
                                 <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
                                            Text="开启后仍然受安全模式与看门狗保护：连续两次在加载插件时崩溃会自动回到安全模式，单个插件加载失败只会禁用它自己。" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel x:Name="AiPanel" Spacing="16" Visibility="Collapsed">
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel Spacing="14">
+                                <TextBlock Text="AI 辅助" Style="{StaticResource TextSectionTitle}" />
+                                <TextBlock Style="{StaticResource TextBody}" TextWrapping="Wrap"
+                                           Text="游戏崩溃或启动失败时，可以点弹窗里的「用 AI 分析这次错误」，由智谱 GLM-4.7-Flash 根据诊断和日志尾部给出可能原因与处理步骤。只在你点击时才发送，不会自动上传。" />
+
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="用 AI 分析错误" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                                   Text="关闭后崩溃弹窗不再显示 AI 按钮，已保存的 Key 不会被删除。" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AiEnabledSwitch" Grid.Column="1" VerticalAlignment="Center"
+                                                  AutomationProperties.AutomationId="SettingsAiEnabled"
+                                                  OnContent="已开启" OffContent="已关闭" Toggled="AiEnabled_Toggled" />
+                                </Grid>
+
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="API Key" FontSize="13" FontWeight="SemiBold" />
+                                    <PasswordBox x:Name="AiKeyBox" Height="40" CornerRadius="10"
+                                                 AutomationProperties.AutomationId="SettingsAiKey"
+                                                 PasswordRevealMode="Peek"
+                                                 PlaceholderText="智谱开放平台（open.bigmodel.cn）的 API Key" />
+                                    <TextBlock x:Name="AiKeyPathText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="模型" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBox x:Name="AiModelBox" Style="{StaticResource FieldBox}"
+                                                 AutomationProperties.AutomationId="SettingsAiModel"
+                                                 PlaceholderText="glm-4.7-flash" />
+                                    </StackPanel>
+                                    <Button x:Name="AiTestButton" Grid.Column="1" Content="测试连接"
+                                            Style="{StaticResource GhostButton}" Height="40" Padding="14,0"
+                                            VerticalAlignment="Bottom" Click="TestAi_Click" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button x:Name="AiSaveButton" Content="保存" Style="{StaticResource AccentButton}"
+                                            Height="38" Padding="18,0" Click="SaveAi_Click" />
+                                    <Button x:Name="AiClearButton" Content="清除 Key" Style="{StaticResource GhostButton}"
+                                            Height="38" Padding="14,0" Click="ClearAiKey_Click" />
+                                </StackPanel>
+
+                                <TextBlock x:Name="AiStatusText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+
+                                <Border Padding="12,10" CornerRadius="12" Background="{StaticResource BrushFillSubtle}"
+                                        BorderBrush="{StaticResource BrushBorderSubtle}" BorderThickness="1">
+                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
+                                               Text="隐私：发送前会隐去 --accessToken、会话令牌、UUID 与 Windows 用户名；只发送最近 120 行日志，不发送完整日志和账号信息。Key 保存在本机 ai.json，不写进 lumen.json，不会随配置导出。" />
+                                </Border>
                             </StackPanel>
                         </Border>
                     </StackPanel>

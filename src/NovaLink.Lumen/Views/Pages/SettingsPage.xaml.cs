@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using NovaLink.Lumen.Core.Models;
 using NovaLink.Lumen.Controls;
 using NovaLink.Lumen.Services;
+using NovaLink.Lumen.Services.Ai;
 using NovaLink.Lumen.Services.Storage;
 using NovaLink.Lumen.Services.Updates;
 using NovaLink.Lumen.Startup;
@@ -28,6 +29,7 @@ public sealed partial class SettingsPage : Page
     private bool _ready;
     private bool _syncIsolation;
     private bool _syncInGamePerformance;
+    private bool _syncAi;
     private bool _syncAccent;
     private bool _syncMusic;
     private bool _glassScanRunning;
@@ -61,6 +63,7 @@ public sealed partial class SettingsPage : Page
         SyncInGamePerformance();
         // 实验性功能：插件默认关闭，开关初值与「插件」分类的显隐都在这里定一次。
         SyncExperimental();
+        SyncAi();
         UpdateMemoryLabel();
         ShowPanel("accounts");
         ReloadAccounts();
@@ -702,6 +705,83 @@ public sealed partial class SettingsPage : Page
         RefreshInGamePerformanceRollback();
     }
 
+    // ── AI 辅助 ────────────────────────────────────────────────────────────
+
+    /// <summary>回显 ai.json 里的配置。Key 只在本机，不进 lumen.json。</summary>
+    private void SyncAi()
+    {
+        _syncAi = true;
+        AiEnabledSwitch.IsOn = LumenRuntime.AiConfig.Settings.Enabled;
+        AiModelBox.Text = LumenRuntime.AiConfig.Settings.Model;
+        AiKeyBox.Password = LumenRuntime.AiConfig.Settings.ApiKey ?? "";
+        _syncAi = false;
+        AiKeyPathText.Text = "Key 保存在 " + LumenRuntime.AiConfig.FilePath + "（只在本机，不会随配置导出）";
+        AiStatusText.Text = LumenRuntime.Ai.IsConfigured
+            ? "已配置。崩溃/启动失败弹窗里会出现「用 AI 分析这次错误」。"
+            : "还没有可用的 Key：填好点「保存」，再点「测试连接」确认。";
+    }
+
+    private void AiEnabled_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncAi || !_ready) return;
+        LumenRuntime.AiConfig.Settings.Enabled = AiEnabledSwitch.IsOn;
+        LumenRuntime.AiConfig.Save();
+        AiStatusText.Text = AiEnabledSwitch.IsOn
+            ? "已开启。崩溃弹窗里会出现 AI 分析按钮。"
+            : "已关闭。崩溃弹窗不再显示 AI 按钮，Key 仍保留。";
+    }
+
+    private void SaveAi_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = LumenRuntime.AiConfig.Settings;
+        settings.ApiKey = AiKeyBox.Password.Trim();
+        settings.Enabled = AiEnabledSwitch.IsOn;
+        var model = (AiModelBox.Text ?? "").Trim();
+        settings.Model = model.Length == 0 ? "glm-4.7-flash" : model;
+        AiModelBox.Text = settings.Model;
+        LumenRuntime.AiConfig.Save();
+        AiStatusText.Text = LumenRuntime.Ai.IsConfigured
+            ? "已保存到本机。可以点「测试连接」验证，或在崩溃弹窗里直接使用。"
+            : "已保存，但 Key 是空的：填好 Key 才能使用 AI 分析。";
+    }
+
+    private void ClearAiKey_Click(object sender, RoutedEventArgs e)
+    {
+        LumenRuntime.AiConfig.Settings.ApiKey = "";
+        AiKeyBox.Password = "";
+        LumenRuntime.AiConfig.Save();
+        AiStatusText.Text = "已清除本机保存的 Key。";
+    }
+
+    private async void TestAi_Click(object sender, RoutedEventArgs e)
+    {
+        // 先按当前输入保存，避免「测的是旧 Key」。
+        SaveAi_Click(sender, e);
+        AiTestButton.IsEnabled = false;
+        AiStatusText.Text = "正在连接 " + LumenRuntime.AiConfig.Settings.Model + "…";
+        var started = DateTime.UtcNow;
+        var result = await LumenRuntime.Ai.AnalyzeAsync(new AiErrorRequest(
+            "连接测试",
+            LauncherChannelInfo.DisplayVersion,
+            null,
+            "测试连接",
+            "这是一次连通性测试，不是真实的崩溃。",
+            "请只回复：连接正常。",
+            [],
+            "测试连接：请只回复：连接正常。"));
+        var seconds = Math.Max(0.1, (DateTime.UtcNow - started).TotalSeconds);
+        AiTestButton.IsEnabled = true;
+        if (result.Ok)
+        {
+            var text = result.Text.Length > 120 ? result.Text[..120] + "…" : result.Text;
+            AiStatusText.Text = "连接成功（" + LumenRuntime.AiConfig.Settings.Model + "，" + seconds.ToString("F1") + " 秒）：" + text.Replace("\n", " ");
+        }
+        else
+        {
+            AiStatusText.Text = "连接失败：" + (result.Error ?? "未知错误");
+        }
+    }
+
     private void ShowPanel(string tag)
     {
         // 实验性功能关闭时「插件」页不存在；任何指向它的调用（含重启前残留的偏好）都落到「实验性」页。
@@ -715,6 +795,7 @@ public sealed partial class SettingsPage : Page
             "plugins" => PluginsPanel,
             "appearance" => AppearancePanel,
             "experimental" => ExperimentalPanel,
+            "ai" => AiPanel,
             "about" => AboutPanel,
             _ => AccountsPanel
         };
@@ -723,6 +804,7 @@ public sealed partial class SettingsPage : Page
         PluginsPanel.Visibility = active == PluginsPanel ? Visibility.Visible : Visibility.Collapsed;
         AppearancePanel.Visibility = active == AppearancePanel ? Visibility.Visible : Visibility.Collapsed;
         ExperimentalPanel.Visibility = active == ExperimentalPanel ? Visibility.Visible : Visibility.Collapsed;
+        AiPanel.Visibility = active == AiPanel ? Visibility.Visible : Visibility.Collapsed;
         AboutPanel.Visibility = active == AboutPanel ? Visibility.Visible : Visibility.Collapsed;
         // Re-parent only the active panel. Keeping collapsed siblings in the same Grid leaves
         // stale composition tiles behind the glass cards, which reads as a ghost of the old page.
@@ -741,7 +823,7 @@ public sealed partial class SettingsPage : Page
                      (CategoryAccounts, "accounts"), (CategoryGame, "game"),
                      (CategoryPlugins, "plugins"),
                      (CategoryAppearance, "appearance"), (CategoryExperimental, "experimental"),
-                     (CategoryAbout, "about")
+                     (CategoryAi, "ai"), (CategoryAbout, "about")
                  })
         {
             var on = tag == key;

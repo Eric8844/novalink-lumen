@@ -3,6 +3,7 @@ using NovaLink.Lumen.Core;
 using NovaLink.Lumen.Plugins;
 using NovaLink.Lumen.Services;
 using NovaLink.Lumen.Services.Accounts;
+using NovaLink.Lumen.Services.Ai;
 using NovaLink.Lumen.Services.Forum;
 using NovaLink.Lumen.Services.Home;
 using NovaLink.Lumen.Services.Hooks;
@@ -52,6 +53,12 @@ public static class LumenRuntime
     public static HeroArtService HeroArt { get; private set; } = null!;
     public static LibraryService Library { get; private set; } = null!;
     public static UpdateService Updates { get; private set; } = null!;
+
+    /// <summary>AI 错误分析的本地配置（&lt;DataRoot&gt;\ai.json，独立于 lumen.json）。</summary>
+    public static AiSettingsStore AiConfig { get; private set; } = null!;
+
+    /// <summary>调用 GLM 分析崩溃/启动失败的服务；未配置 Key 时调用会返回中文提示。</summary>
+    public static ErrorAiService Ai { get; private set; } = null!;
 
     /// <summary>
     /// 本次启动的硬件检测结果。glassQuality=auto 时在创建主窗口之前由
@@ -188,6 +195,8 @@ public static class LumenRuntime
         Library = new LibraryService(Paths);
         Updates = new UpdateService(Paths, Http);
         Skins = new SkinTextureService(Http, Paths.Root);
+        AiConfig = new AiSettingsStore(Paths.Root);
+        Ai = new ErrorAiService(Http, AiConfig);
         if (PluginsEnabled)
         {
             Store = new PluginStoreClient(Http, new PluginPaths(Paths.Root)) { LauncherVersion = LauncherVersion };

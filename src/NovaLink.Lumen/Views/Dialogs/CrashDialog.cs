@@ -4,12 +4,15 @@ using Microsoft.UI.Xaml.Media;
 using NovaLink.Lumen.Controls;
 using NovaLink.Lumen.Core;
 using NovaLink.Lumen.Services;
+using NovaLink.Lumen.Services.Ai;
 using NovaLink.Lumen.Services.Minecraft;
+using NovaLink.Lumen.Services.Updates;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 
 namespace NovaLink.Lumen.Views.Dialogs;
@@ -38,9 +41,11 @@ public static class CrashDialog
             root,
             "游戏崩溃了",
             subtitle,
+            instanceName,
             null,
             diagnosis,
             state.PerformanceRolledBack,
+            state.ExitCode,
             logFile,
             repair);
     }
@@ -52,9 +57,11 @@ public static class CrashDialog
             root,
             "启动失败",
             instanceName,
+            instanceName,
             ErrorTranslator.Describe(ex),
             null,
             false,
+            null,
             logFile,
             repair);
     }
@@ -63,9 +70,11 @@ public static class CrashDialog
         XamlRoot root,
         string title,
         string subtitle,
+        string instanceName,
         string? message,
         CrashDiagnosis? diagnosis,
         bool performanceRolledBack,
+        int? exitCode,
         string? logFile,
         Func<Task<RepairOutcome>>? repair)
     {
@@ -170,6 +179,8 @@ public static class CrashDialog
             modal.Body.Children.Add(open);
         }
 
+        AppendAiSection(modal, instanceName, diagnosis, message, tail, exitCode);
+
         if (repair is null)
         {
             modal.PrimaryText = "知道了";
@@ -210,6 +221,119 @@ public static class CrashDialog
 
         await ShowResultAsync(outcome, diagnosis, logFile);
         return true;
+    }
+
+    /// <summary>
+    /// 崩溃弹窗里的「AI 分析」：用户点一下才把脱敏后的诊断与日志尾部发给智谱 GLM。
+    /// 模型调用失败时只在本区域显示中文原因，不弹第二个弹窗（弹窗单例，会互相抢占）。
+    /// </summary>
+    private static void AppendAiSection(GlassModal modal, string instanceName, CrashDiagnosis? diagnosis, string? message,
+        List<string> tail, int? exitCode)
+    {
+        if (!LumenRuntime.AiConfig.Settings.Enabled) return;
+
+        var section = new StackPanel { Spacing = 8, Margin = new Thickness(0, 2, 0, 0) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var analyze = new Button
+        {
+            Content = "用 AI 分析这次错误",
+            Height = 34,
+            Padding = new Thickness(14, 0, 14, 0),
+            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(0),
+            Background = ThemeManager.Brush("BrushAccentSoft", ThemeManager.Accent),
+            Foreground = ThemeManager.Brush("BrushAccentText", ThemeManager.Text)
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(analyze, "CrashAiAnalyze");
+        row.Children.Add(analyze);
+        var hint = Text(LumenRuntime.Ai.IsConfigured
+            ? "把脱敏后的诊断与最近 " + tail.Count + " 行日志发给智谱 GLM，不含令牌、UUID 和用户名。"
+            : "还没有配置 API Key：设置 → AI 辅助。", 11.5, false, ThemeManager.TextSecondary);
+        hint.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(hint);
+        section.Children.Add(row);
+
+        var resultHost = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
+        section.Children.Add(resultHost);
+        modal.Body.Children.Add(section);
+
+        analyze.Click += async (_, _) =>
+        {
+            analyze.IsEnabled = false;
+            row.Children.Clear();
+            var busy = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            busy.Children.Add(new ProgressRing { IsActive = true, Width = 18, Height = 18 });
+            busy.Children.Add(Text("AI 正在分析…（通常 5–20 秒）", 12, false, ThemeManager.TextSecondary));
+            row.Children.Add(busy);
+            resultHost.Visibility = Visibility.Collapsed;
+            resultHost.Children.Clear();
+
+            var result = await LumenRuntime.Ai.AnalyzeAsync(new AiErrorRequest(
+                instanceName,
+                LauncherChannelInfo.DisplayVersion,
+                exitCode,
+                diagnosis?.Title,
+                diagnosis?.Detail,
+                diagnosis?.Suggestion,
+                tail,
+                message));
+
+            row.Children.Clear();
+            if (!result.Ok)
+            {
+                row.Children.Add(Text(result.Error ?? "AI 分析失败。", 12.5, false, ThemeManager.TextSecondary));
+                analyze.IsEnabled = true;
+                analyze.Content = "重试 AI 分析";
+                row.Children.Add(analyze);
+                return;
+            }
+
+            analyze.IsEnabled = true;
+            analyze.Content = "重新分析";
+            row.Children.Add(analyze);
+            row.Children.Add(Text("由 AI 生成，仅供参考", 11.5, false, ThemeManager.TextSecondary));
+
+            var body = Text(result.Text, 12.5, false, ThemeManager.Text);
+            body.IsTextSelectionEnabled = true;
+            var scroll = new ScrollViewer
+            {
+                Content = body,
+                MaxHeight = 240,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(12, 10, 12, 10),
+                Background = ThemeManager.Brush("BrushControlFill", ThemeManager.ControlFill),
+                CornerRadius = new CornerRadius(10)
+            };
+            resultHost.Children.Add(scroll);
+
+            var copy = new Button
+            {
+                Content = "复制分析结果",
+                Height = 30,
+                Padding = new Thickness(12, 0, 12, 0),
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(0),
+                Background = ThemeManager.Brush("BrushControlFill", ThemeManager.ControlFill),
+                Foreground = ThemeManager.Brush("BrushTextSecondary", ThemeManager.TextSecondary),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            copy.Click += (_, _) =>
+            {
+                try
+                {
+                    var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+                    package.SetText(result.Text);
+                    Clipboard.SetContent(package);
+                    copy.Content = "已复制";
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("crash", "复制 AI 分析失败", ex);
+                }
+            };
+            resultHost.Children.Add(copy);
+            resultHost.Visibility = Visibility.Visible;
+        };
     }
 
     private static async Task ShowResultAsync(RepairOutcome outcome, CrashDiagnosis? diagnosis, string? logFile)
