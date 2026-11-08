@@ -220,16 +220,15 @@ public sealed partial class LibraryPage : Page
     /// 分批把列表画出来：每批之间让出一帧，UI 线程不会被长时间占住，
     /// 背景的极光/方格动画在处理大列表时也能继续动。
     /// </summary>
-    private async Task RenderAsync(int version)
+    private Task RenderAsync(int version)
     {
-        if (_current is null || _snapshot is null) return;
+        if (_current is null || _snapshot is null) return Task.CompletedTask;
         var items = CurrentItems();
         var folder = NovaLink.Lumen.Services.Minecraft.LibraryService.FolderFor(_current, _kind);
         PathText.Text = folder;
         WatchFolder(folder);
         CountText.Text = items.Count + " 项";
         UpdateOverview();
-        ItemList.Children.Clear();
         EmptyPanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ItemList.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         // 内容开始上屏就收起加载层：否则会出现「转圈还在 + 列表已经出现」两层叠在一起。
@@ -243,25 +242,15 @@ public sealed partial class LibraryPage : Page
         };
         _selected.RemoveWhere(path => items.All(item => !string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase)));
 
-        const int batchSize = 8;
-        for (var i = 0; i < items.Count; i += batchSize)
-        {
-            if (version != _renderVersion) return;
-            var end = Math.Min(items.Count, i + batchSize);
-            for (var j = i; j < end; j++)
-            {
-                var row = BuildRow(items[j]);
-                ItemList.Children.Add(row);
-                Motion.RowIn(row, j - i);
-            }
-            if (end < items.Count)
-                await UiYield.NextFrameAsync();
-        }
-
-        if (version != _renderVersion) return;
+        if (version != _renderVersion) return Task.CompletedTask;
+        // ItemsRepeater 只 realize 视口里的行；不要再逐行 Motion.RowIn，
+        // 否则上百行会重新创建上百个 Storyboard，把虚拟化省下的时间又还回去。
+        ItemList.UseStack(8);
+        ItemList.SetItems(items, item => BuildRow((LibraryItem)item));
         UpdateSelection();
         // 行卡刚上屏：立刻重扫透镜，否则新行卡会先露一层透明底，等下一次定时重扫才补上液态玻璃。
         GlassPanes.Rescan(this);
+        return Task.CompletedTask;
     }
 
     /// <summary>库目录被外部改动（资源管理器删除/游戏写入）时自动重扫，600ms 防抖。</summary>

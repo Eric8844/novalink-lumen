@@ -241,13 +241,15 @@ public static class VersionPickerDialog
                         HorizontalContentAlignment = HorizontalAlignment.Stretch,
                         Margin = new Thickness(0, 0, 0, 3)
                     };
-                    var rows = new StackPanel { Spacing = 2, Margin = new Thickness(4, 2, 4, 2) };
-                    foreach (var version in loaderGroup
-                                 .OrderBy(v => VersionTypeRank(v.VersionType))
-                                 .ThenByDescending(v => v.DatePublished))
-                    {
-                        rows.Children.Add(BuildRow(version, selected, installedVersion, instance, projectType, Finish));
-                    }
+                    var versions = loaderGroup
+                        .OrderBy(v => VersionTypeRank(v.VersionType))
+                        .ThenByDescending(v => v.DatePublished)
+                        .ToList();
+                    var rows = new VirtualizedList { Margin = new Thickness(4, 2, 4, 2) };
+                    if (versions.Count > 20) rows.MaxHeight = 300;
+                    rows.UseStack(2);
+                    rows.SetItems(versions, item =>
+                        BuildRow((ModrinthVersion)item, selected, installedVersion, instance, projectType, Finish));
                     loaderExpander.Content = rows;
                     loaderHost.Children.Add(loaderExpander);
                 }

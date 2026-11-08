@@ -30,9 +30,6 @@ public sealed partial class DiscoverPage
 {
     private const string ServerLogArea = "discover-servers";
 
-    /// <summary>卡片网格的列数，和「寻找模组」保持一致的 3 列。</summary>
-    private const int CatalogColumns = 3;
-
     private bool _serverMode;
     private bool _serverWired;
     private bool _serverLoaded;
@@ -266,7 +263,7 @@ public sealed partial class DiscoverPage
             _catalogStatus.Clear();
             _catalogPinging.Clear();
             _catalogSlots.Clear();
-            CatalogItemsPanel.Children.Clear();
+            CatalogItemsPanel.Clear();
             CatalogEmptyPanel.Visibility = Visibility.Collapsed;
         }
 
@@ -296,16 +293,13 @@ public sealed partial class DiscoverPage
             _catalogPage = page;
             _catalogHasMore = result.HasMore;
 
-            var added = 0;
             foreach (var item in result.Items)
             {
                 if (_catalogSlots.ContainsKey(item.Id)) continue;
                 _catalogItems.Add(item);
-                added++;
             }
 
-            var fromRow = reset ? 0 : Math.Max(0, (_catalogItems.Count - added) / CatalogColumns);
-            RenderCatalog(animate: true, fromRow: fromRow);
+            RenderCatalog(reset: reset);
 
             if (_catalogItems.Count == 0)
             {
@@ -345,38 +339,12 @@ public sealed partial class DiscoverPage
         }
     }
 
-    private void RenderCatalog(bool animate, int fromRow)
+    private void RenderCatalog(bool reset)
     {
-        var rows = (_catalogItems.Count + CatalogColumns - 1) / CatalogColumns;
-        for (var rowIndex = Math.Max(0, fromRow); rowIndex < rows; rowIndex++)
-        {
-            var row = new Grid { ColumnSpacing = 14, Height = 206 };
-            for (var column = 0; column < CatalogColumns; column++)
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            for (var column = 0; column < CatalogColumns; column++)
-            {
-                var index = rowIndex * CatalogColumns + column;
-                if (index >= _catalogItems.Count) break;
-                var card = BuildCatalogCard(_catalogItems[index]);
-                Grid.SetColumn(card, column);
-                row.Children.Add(card);
-            }
-
-            if (rowIndex < CatalogItemsPanel.Children.Count)
-            {
-                CatalogItemsPanel.Children.RemoveAt(rowIndex);
-                CatalogItemsPanel.Children.Insert(rowIndex, row);
-            }
-            else
-            {
-                CatalogItemsPanel.Children.Add(row);
-            }
-
-            if (!animate) continue;
-            for (var i = 0; i < row.Children.Count; i++)
-                if (row.Children[i] is FrameworkElement element) Motion.RowIn(element, rowIndex * CatalogColumns + i);
-        }
+        // 以前每页把 3 张卡塞进一行 Grid，再有几百台就创建几百个 Grid；
+        // 改成 UniformGridLayout 后，ItemsRepeater 只创建视口里的卡片。
+        CatalogItemsPanel.UseGrid(380, 206, 14, 14);
+        CatalogItemsPanel.SetItems(_catalogItems, item => BuildCatalogCard((CatalogServer)item), preserveScroll: !reset);
     }
 
     private Border BuildCatalogCard(CatalogServer item)
@@ -384,7 +352,8 @@ public sealed partial class DiscoverPage
         var card = new Border
         {
             Style = (Style)Application.Current.Resources["GlassCard"],
-            Padding = new Thickness(16, 14, 16, 12)
+            Padding = new Thickness(16, 14, 16, 12),
+            Height = 206
         };
         Motion.Hover(card, 1.008f, 2f);
 

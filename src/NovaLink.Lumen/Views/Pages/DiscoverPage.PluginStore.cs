@@ -157,7 +157,7 @@ public sealed partial class DiscoverPage
         if (reset)
         {
             _storePage = 1;
-            StoreItemsPanel.Children.Clear();
+            StoreItemsPanel.Clear();
             _storeItems.Clear();
             _storeHasMore = false;
             StoreLoadMoreButton.Visibility = Visibility.Collapsed;
@@ -192,25 +192,20 @@ public sealed partial class DiscoverPage
             if (reset)
             {
                 _storeItems.Clear();
-                StoreItemsPanel.Children.Clear();
+                StoreItemsPanel.Clear();
             }
 
-            var token = ++_storeRenderToken;
-            var added = 0;
+            _storeRenderToken++;
             HideBusy();
             foreach (var entry in page.Items)
             {
-                if (token != _storeRenderToken || cts.IsCancellationRequested) return;
+                if (cts.IsCancellationRequested) return;
                 if (_storeItems.Any(x => string.Equals(x.Id, entry.Id, StringComparison.OrdinalIgnoreCase))) continue;
                 _storeItems.Add(entry);
-                var card = BuildStoreCard(entry);
-                StoreItemsPanel.Children.Add(card);
-                Motion.RowIn(card, added);
-                if (++added % 6 == 0)
-                {
-                    await UiYield.NextFrameAsync();
-                }
             }
+
+            StoreItemsPanel.UseStack(10);
+            StoreItemsPanel.SetItems(_storeItems, item => BuildStoreCard((PluginStoreEntry)item), preserveScroll: !reset);
 
             UpdateStoreFooter(page);
             StoreEmptyPanel.Visibility = _storeItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

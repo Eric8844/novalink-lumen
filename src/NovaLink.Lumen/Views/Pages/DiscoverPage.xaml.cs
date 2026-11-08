@@ -153,7 +153,7 @@ public sealed partial class DiscoverPage : Page
         }
         catch (Exception ex)
         {
-            ResultsPanel.Children.Clear();
+            ResultsPanel.Clear();
             StatusText.Text = "读取内容库失败：" + ex.Message;
             AppLog.Warn("discover", "初始化失败：" + ex);
         }
@@ -322,7 +322,7 @@ public sealed partial class DiscoverPage : Page
         catch (Exception ex)
         {
             if (cts.IsCancellationRequested) return;
-            ResultsPanel.Children.Clear();
+            ResultsPanel.Clear();
             StatusText.Text = "搜索失败：" + ex.Message;
             EmptyText.Text = "搜索暂时不可用";
             EmptyPanel.Visibility = Visibility.Visible;
@@ -345,9 +345,6 @@ public sealed partial class DiscoverPage : Page
         _loading = true;
         LoadMoreButton.IsEnabled = false;
         var startIndex = _items.Count;
-        // 等待期间在列表末尾补一行骨架（页面中央不再出现转圈）。
-        var pending = BuildSkeletonRow();
-        ResultsPanel.Children.Add(pending);
         try
         {
             var skip = _items.Count;
@@ -361,13 +358,11 @@ public sealed partial class DiscoverPage : Page
                 if (_items.Any(x => string.Equals(string.IsNullOrWhiteSpace(x.ProjectId) ? x.Slug : x.ProjectId, key, StringComparison.OrdinalIgnoreCase))) continue;
                 _items.Add(item);
             }
-            ResultsPanel.Children.Remove(pending);
             await RenderItemsAsync(_items, CancellationToken.None, startIndex);
             UpdateFooter();
         }
         catch (Exception ex)
         {
-            ResultsPanel.Children.Remove(pending);
             StatusText.Text = "加载更多失败：" + ex.Message;
         }
         finally
@@ -404,11 +399,13 @@ public sealed partial class DiscoverPage : Page
     private void ShowSkeleton(string status)
     {
         _skeletonAt = Stopwatch.GetTimestamp();
-        ResultsPanel.Children.Clear();
+        ResultsPanel.Clear();
         StatusText.Text = status;
         if (_type == "vanilla")
         {
-            ResultsPanel.Children.Add(new Border
+            ResultsPanel.MaxHeight = double.PositiveInfinity;
+            ResultsPanel.UseStack(8);
+            ResultsPanel.SetItems(new object[] { 1 }, _ => new Border
             {
                 Style = (Style)Application.Current.Resources["GlassCard"],
                 Padding = new Thickness(18, 16, 18, 14),
@@ -416,8 +413,10 @@ public sealed partial class DiscoverPage : Page
             });
             return;
         }
-        ResultsPanel.Children.Add(BuildSkeletonRow());
-        ResultsPanel.Children.Add(BuildSkeletonRow());
+        // 骨架也走同一条虚拟化路径，尺寸与真实卡片一致，数据到位时不会跳。
+        ResultsPanel.MaxHeight = 760;
+        ResultsPanel.UseGrid(360, 228, 14, 14);
+        ResultsPanel.SetItems(Enumerable.Range(0, 6), _ => Skeleton.Card());
     }
 
     private static Grid BuildSkeletonRow()
@@ -446,34 +445,17 @@ public sealed partial class DiscoverPage : Page
     /// 分批搭建卡片：每批 3 行（9 张）后让出一帧，避免一次性建上百张卡片把 UI 线程堵死。
     /// 每次渲染自增 <see cref="_renderToken"/>，过期的一轮会在下一个检查点直接退出。
     /// </summary>
-    private async Task RenderItemsAsync(IReadOnlyList<ModrinthProject> items, CancellationToken ct, int startIndex = 0)
+    private Task RenderItemsAsync(IReadOnlyList<ModrinthProject> items, CancellationToken ct, int startIndex = 0)
     {
-        var token = ++_renderToken;
-        var from = Math.Max(0, startIndex);
-        if (from == 0) ResultsPanel.Children.Clear();
+        _renderToken++;
         HideBusy();
-        // 追加模式：从已渲染的行之后接着往下建，不再清空整张表。
-        // 之前每次都 Clear 会让内容高度瞬间归零，ScrollViewer 的偏移被夹回 0，
-        // 用户看到的就是「点加载更多后自动滚回顶部」。
-        for (var rowIndex = from / 3; rowIndex * 3 < items.Count; rowIndex++)
-        {
-            if (token != _renderToken || ct.IsCancellationRequested) return;
-            var i = rowIndex * 3;
-            var row = BuildRow(items, i);
-            if (rowIndex < ResultsPanel.Children.Count)
-            {
-                ResultsPanel.Children.RemoveAt(rowIndex);
-                ResultsPanel.Children.Insert(rowIndex, row);
-            }
-            else
-            {
-                ResultsPanel.Children.Add(row);
-            }
-            // 先上屏再入场：行只有在挂进视觉树后动画才会真正跑。
-            for (var c = 0; c < row.Children.Count; c++)
-                if (row.Children[c] is FrameworkElement cardElement) Motion.RowIn(cardElement, i + c);
-            await UiYield.NextFrameAsync();
-        }
+        if (ct.IsCancellationRequested) return Task.CompletedTask;
+        // 卡片网格交给 UniformGridLayout 排版，ItemsRepeater 只创建视口内的卡片。
+        // 追加时保留滚动位置，避免点「加载更多」后跳回顶部。
+        ResultsPanel.MaxHeight = 760;
+        ResultsPanel.UseGrid(360, 228, 14, 14);
+        ResultsPanel.SetItems(items, item => BuildCard((ModrinthProject)item), preserveScroll: startIndex > 0);
+        return Task.CompletedTask;
     }
 
     private Grid BuildRow(IReadOnlyList<ModrinthProject> items, int index)
@@ -498,6 +480,7 @@ public sealed partial class DiscoverPage : Page
         {
             Style = (Style)Application.Current.Resources["GlassCard"],
             Padding = new Thickness(18, 16, 18, 14),
+            Height = 228,
             Tag = project
         };
         card.Tapped += async (_, e) => { e.Handled = true; await ShowDetailAsync(project); };

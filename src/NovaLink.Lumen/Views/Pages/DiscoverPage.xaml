@@ -3,6 +3,7 @@
     x:Class="NovaLink.Lumen.Views.Pages.DiscoverPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:NovaLink.Lumen.Controls"
     Background="Transparent">
 
     <!-- 顶部留白放在滚动内容里，滚动时卡片才能真正穿过顶栏。 -->
@@ -153,7 +154,9 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <StackPanel x:Name="ResultsPanel" Spacing="14" MinHeight="360" />
+                    <!-- 结果区有界高度 + ItemsRepeater：只创建视口内的卡片。
+                         外层页面仍是 PageScroll，不能让 StackPanel 给列表无限高度，否则会 realize 全部。 -->
+                    <controls:VirtualizedList x:Name="ResultsPanel" MinHeight="360" MaxHeight="760" />
 
                     <Grid x:Name="FooterBar" Margin="0,2,0,0">
                         <Grid.ColumnDefinitions>
@@ -256,7 +259,7 @@
                         </Border>
                     </StackPanel>
 
-                    <StackPanel x:Name="StoreItemsPanel" Spacing="10" />
+                    <controls:VirtualizedList x:Name="StoreItemsPanel" MaxHeight="720" />
 
                     <!-- 同上：不用居中，避免滚到底时被底部居中的音乐台胶囊压住。 -->
                     <Button x:Name="StoreLoadMoreButton" Content="加载更多" Style="{StaticResource GhostButton}" Height="36" Padding="22,0"
@@ -361,7 +364,7 @@
                         </Border>
                     </Grid>
 
-                    <StackPanel x:Name="CatalogItemsPanel" Spacing="14" />
+                    <controls:VirtualizedList x:Name="CatalogItemsPanel" MaxHeight="760" />
 
                     <StackPanel x:Name="CatalogEmptyPanel" Spacing="10" HorizontalAlignment="Center"
                                 Margin="0,50,0,50" Visibility="Collapsed">

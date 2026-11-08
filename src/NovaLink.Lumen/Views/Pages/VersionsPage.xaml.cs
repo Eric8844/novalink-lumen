@@ -137,21 +137,21 @@ public sealed partial class VersionsPage : Page
         });
     }
 
-    private async Task RenderListAsync(InstanceSummary? target, bool[] iconFlags, int token)
+    private Task RenderListAsync(InstanceSummary? target, bool[] iconFlags, int token)
     {
-        VersionList.Children.Clear();
         // 内容开始上屏就收起加载层，避免转圈和已渲染的行叠在一起。
         HideBusy();
-        for (var index = 0; index < _instances.Count; index++)
+        if (token != _renderToken) return Task.CompletedTask;
+        var flags = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < _instances.Count; i++) flags[_instances[i].Id] = iconFlags[i];
+        VersionList.UseStack(8);
+        VersionList.SetItems(_instances, item =>
         {
-            // 分批上屏，每批之间让出一帧，背景动画就不会停住。
-            if (token != _renderToken) return;
-            var item = _instances[index];
-            var row = BuildRow(item, item.Id == target?.Id, iconFlags[index]);
-            VersionList.Children.Add(row);
-            Motion.RowIn(row, index % RenderBatchSize);
-            if ((index + 1) % RenderBatchSize == 0) await UiYield.NextFrameAsync();
-        }
+            var instance = (InstanceSummary)item;
+            var hasIcon = flags.TryGetValue(instance.Id, out var flag) && flag;
+            return BuildRow(instance, instance.Id == target?.Id, hasIcon);
+        });
+        return Task.CompletedTask;
     }
 
     private static void ApplyRowSelection(Border row, bool selected, bool animate = false)
@@ -210,9 +210,9 @@ public sealed partial class VersionsPage : Page
     /// <summary>切换选中态时只改行高亮，不重建列表（否则每次点击都会重排整份列表）。</summary>
     private void UpdateSelection()
     {
-        foreach (var child in VersionList.Children)
+        for (var i = 0; i < _instances.Count; i++)
         {
-            if (child is not Border row) continue;
+            if (VersionList.Repeater.TryGetElement(i) is not Border row) continue;
             var selected = _selected is not null
                 && row.Tag is string id
                 && string.Equals(id, _selected.Id, StringComparison.OrdinalIgnoreCase);

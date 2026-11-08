@@ -90,7 +90,7 @@ public sealed partial class DiscoverPage
         }
         catch (Exception ex)
         {
-            ResultsPanel.Children.Clear();
+            ResultsPanel.Clear();
             StatusText.Text = "版本清单读取失败：" + ex.Message;
             EmptyText.Text = "无法读取 Mojang 版本清单";
             EmptyPanel.Visibility = Visibility.Visible;
@@ -109,7 +109,7 @@ public sealed partial class DiscoverPage
     private async Task RenderVanillaAsync()
     {
         var token = ++_renderToken;
-        ResultsPanel.Children.Clear();
+        ResultsPanel.Clear();
         HideBusy();
         var query = _query.Trim();
         var root = LumenRuntime.Settings.Settings.GameRoot;
@@ -189,55 +189,28 @@ public sealed partial class DiscoverPage
             };
             first = false;
 
-            var rows = new StackPanel { Spacing = 4, Margin = new Thickness(2, 4, 2, 6) };
-            var initial = Math.Min(12, versions.Count);
-            for (var i = 0; i < initial; i++)
+            // 超过 12 个的组给一个固定高度的内部滚动区，ItemsRepeater 才能只创建视口内的行。
+            // 之前把 738 个版本行同步塞进 StackPanel，等于每次展开都创建 738 个 Grid/Button 和 738 个 Storyboard。
+            var rows = new VirtualizedList { Margin = new Thickness(2, 4, 2, 6) };
+            if (versions.Count > 12) rows.MaxHeight = 448;
+            rows.UseStack(4);
+            rows.SetItems(versions, item =>
             {
-                rows.Children.Add(BuildVanillaRow(versions[i], installed.Contains(versions[i].Id), versions[i].Id == latestRelease));
-                if ((i + 1) % 6 == 0)
-                {
-                    await UiYield.NextFrameAsync();
-                    if (token != _renderToken) return;
-                }
-            }
-
-            if (versions.Count > initial)
-            {
-                var more = new Button
-                {
-                    Content = "展开其余 " + (versions.Count - initial) + " 个版本",
-                    Style = (Style)Application.Current.Resources["GhostButton"],
-                    Height = 32,
-                    Padding = new Thickness(18, 0, 18, 0),
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(0, 6, 0, 0),
-                    Tag = versions.Skip(initial).ToList()
-                };
-                more.Click += (_, _) =>
-                {
-                    var index = 0;
-                    foreach (var version in (IReadOnlyList<ManifestVersion>)more.Tag)
-                    {
-                        var added = BuildVanillaRow(version, installed.Contains(version.Id), version.Id == latestRelease);
-                        rows.Children.Insert(rows.Children.Count - 1, added);
-                        Motion.RowIn(added, index++);
-                    }
-                    more.Visibility = Visibility.Collapsed;
-                };
-                rows.Children.Add(more);
-            }
+                var version = (ManifestVersion)item;
+                return BuildVanillaRow(version, installed.Contains(version.Id), version.Id == latestRelease);
+            });
 
             expander.Content = rows;
             body.Children.Add(expander);
-            // 挂进视觉树之后再让每行入场，避免动画落在未上屏的元素上。
-            var stagger = 0;
-            foreach (var child in rows.Children)
-                if (child is FrameworkElement rowElement) Motion.RowIn(rowElement, stagger++);
             await UiYield.NextFrameAsync();
         }
 
         if (token != _renderToken) return;
-        ResultsPanel.Children.Add(wrapper);
+        // 整个分组容器作为一个列表项：外层不虚拟化，组内每个版本列表已经是 ItemsRepeater。
+        // 不限制外层高度，让页面滚动条负责整页滚动，避免「页面 / 结果区 / 版本组」三层嵌套滚动。
+        ResultsPanel.MaxHeight = double.PositiveInfinity;
+        ResultsPanel.UseStack(8);
+        ResultsPanel.SetItems(new object[] { wrapper }, _ => wrapper);
         EmptyPanel.Visibility = Visibility.Collapsed;
     }
 
