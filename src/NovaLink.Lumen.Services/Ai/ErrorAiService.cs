@@ -53,18 +53,18 @@ public sealed class ErrorAiService
         var key = config.ApiKey;
 
         if (config.IsBuiltin && key.Length == 0)
-            return AiAnalysisResult.Fail("内置 AI 暂时不可用：可以到 设置 → AI 辅助 → 添加我的模型，用自己的服务商 Key。");
+            return AiAnalysisResult.Fail("内置 AI 暂时不可用：可以稍后再试，或到 设置 → AI 辅助 添加一个自己的模型。");
         if (!config.IsBuiltin && !config.IsSaved && key.Length == 0)
-            return AiAnalysisResult.Fail("当前模型还没有 API Key：设置 → AI 辅助 填入 Key，或直接切换到「NovaLink 内置 GLM」。");
+            return AiAnalysisResult.Fail("这个模型还没填密钥：设置 → AI 辅助 → 编辑它，补上密钥。");
         if (config.BaseUrl.Length == 0)
-            return AiAnalysisResult.Fail("接口地址是空的：设置 → AI 辅助 → 填写服务商提供的接口地址。");
+            return AiAnalysisResult.Fail("还没填网址：设置 → AI 辅助 → 编辑模型。");
         if (config.Model.Length == 0)
-            return AiAnalysisResult.Fail("模型名是空的：设置 → AI 辅助 → 填写服务商文档里的模型名。");
+            return AiAnalysisResult.Fail("还没填模型名：设置 → AI 辅助 → 编辑模型。");
 
         var model = config.Model;
         var endpoint = NormalizeEndpoint(config.BaseUrl);
         if (string.IsNullOrEmpty(endpoint))
-            return AiAnalysisResult.Fail("接口地址是空的：设置 → AI 辅助 → 填写服务商提供的接口地址。");
+            return AiAnalysisResult.Fail("还没填网址：设置 → AI 辅助 → 编辑模型。");
 
         var lines = AiLogSanitizer.Tail(request.LogTail, _settings.Settings.MaxLogLines);
         var payload = new ChatRequest
@@ -106,7 +106,7 @@ public sealed class ErrorAiService
             if (string.IsNullOrWhiteSpace(content))
             {
                 AppLog.Warn(LogArea, "AI 返回了空内容");
-                return AiAnalysisResult.Fail("AI 没有返回分析内容，请稍后重试。");
+                return AiAnalysisResult.Fail("AI 没有返回内容，稍后再试。");
             }
 
             AppLog.Info(LogArea, "AI 分析完成：" + config.DisplayName + " · 模型 " + model + "，日志 " + lines.Count + " 行，回答 " + content.Length + " 字");
@@ -114,7 +114,7 @@ public sealed class ErrorAiService
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return AiAnalysisResult.Fail("AI 分析超时（75 秒）。可能是网络太慢或模型排队，稍后再试。");
+            return AiAnalysisResult.Fail("AI 想了 75 秒还没好，可能是网络慢或排队，稍后再试。");
         }
         catch (OperationCanceledException)
         {
@@ -123,7 +123,7 @@ public sealed class ErrorAiService
         catch (HttpRequestException ex)
         {
             AppLog.Warn(LogArea, "AI 分析网络错误：" + ex.Message);
-            return AiAnalysisResult.Fail("连接不上 AI 服务，请检查网络、代理，或确认接口地址填写正确。");
+            return AiAnalysisResult.Fail("连接不上：检查一下网络，或者看看模型填的网址对不对。");
         }
         catch (Exception ex)
         {
@@ -162,18 +162,18 @@ public sealed class ErrorAiService
         if (status == 401 || status == 403 || code is "1000" or "1001" or "1002" or "1003")
         {
             return builtin
-                ? "内置 AI 的凭据暂时不可用，请稍后再试，或到 设置 → AI 辅助 → 添加我的模型 使用自己的服务商。"
-                : "API Key 无效或没有权限，请在 设置 → AI 辅助 里重新填写。";
+                ? "内置 AI 暂时不可用，请稍后再试，或到 设置 → AI 辅助 添加一个自己的模型。"
+                : "这个模型没有权限，或者密钥不对：设置 → AI 辅助 → 编辑它，重新填一下。";
         }
         if (code == "1113")
             return "账户余额不足或没有可用额度：请到服务商控制台充值，或换一个有免费额度的模型后再试。";
         if (status == 429 || code == "1305")
             return "请求太频繁或访问量过大（" + (message ?? "请稍后再试") + "），过一会儿再点一次。";
         if (status == 400 || code == "1211")
-            return "模型名或请求参数不对：" + (message ?? "请检查「模型」名称是否与服务商文档一致。");
+            return "模型名可能不对：" + (message ?? "检查一下「模型名」和服务商文档是否一致。");
         if (status >= 500)
-            return "AI 服务端暂时出错（HTTP " + status + "），稍后再试。";
-        return "AI 请求失败（HTTP " + status + "）：" + (message ?? "未知错误");
+            return "AI 那边暂时出错（HTTP " + status + "），稍后再试。";
+        return "AI 没有回复成功（HTTP " + status + "）：" + (message ?? "未知错误");
     }
 
     private static string BuildUserPrompt(AiErrorRequest request, IReadOnlyList<string> lines)

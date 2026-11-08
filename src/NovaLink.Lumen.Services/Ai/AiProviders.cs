@@ -25,29 +25,29 @@ public static class AiProviders
 
     public static AiProvider Builtin { get; } = new(
         BuiltinId,
-        "NovaLink 内置 GLM（推荐，无需 Key）",
+        "NovaLink 内置 GLM",
         "https://open.bigmodel.cn/api/paas/v4",
         "glm-4-flash-250414",
-        "开箱即用：Key 由 NovaLink 提供，不会显示，也不会写进 ai.json。",
+        "不用填密钥，开箱即用。",
         Builtin: true);
 
     public static IReadOnlyList<AiProvider> All { get; } =
     [
         Builtin,
-        new("zhipu", "智谱 GLM（用自己的 Key）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash-250414",
-            "GLM-4-Flash 目前免费、响应快，适合崩溃排障。"),
+        new("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash-250414",
+            "智谱开放平台的密钥，GLM-4-Flash 目前免费。"),
         new("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini",
-            "使用 OpenAI 平台的 Key，按量计费。"),
+            "OpenAI 平台的密钥，按量计费。"),
         new("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat",
-            "DeepSeek 开放平台的 Key，按量计费。"),
+            "DeepSeek 开放平台的密钥，按量计费。"),
         new("moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k",
-            "Moonshot 开放平台的 Key。"),
+            "月之暗面开放平台的密钥。"),
         new("dashscope", "阿里云百炼（通义）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus",
-            "百炼的 OpenAI 兼容地址，Key 在阿里云控制台创建。"),
+            "阿里云百炼的密钥，在阿里云控制台创建。"),
         new("siliconflow", "硅基流动 SiliconFlow", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct",
-            "硅基流动的 OpenAI 兼容地址，部分模型有免费额度。"),
-        new(CustomId, "自定义 / 其他 OpenAI 兼容服务", "", "",
-            "填入服务商文档里的接口地址（通常以 /v1 结尾）与模型名；Key 要与该服务商对应。")
+            "硅基流动的密钥，部分模型有免费额度。"),
+        new(CustomId, "自己填写", "", "",
+            "手动填写网址和模型代号。")
     ];
 
     public static AiProvider Resolve(string? id)

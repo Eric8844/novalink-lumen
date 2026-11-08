@@ -205,8 +205,9 @@ public sealed class AiSettingsStore
     }
 
     /// <summary>
-    /// 旧版 ai.json 没有 Provider 字段：按地址回填；连地址都没配过（全新安装）直接用内置模型。
-    /// 已经有 Key、地址是智谱的旧配置仍会回到「智谱 GLM（用自己的 Key）」，不会被换成内置模型。
+    /// 旧版 ai.json 只有 Provider（或连 Provider 都没有）：把「当前选中的服务商」折叠成一条
+    /// 自己的模型，列表里就只剩「内置」和「我添加的模型」两种，不再出现下拉框历史包袱。
+    /// 全新安装、没配过地址时直接用内置模型。
     /// </summary>
     private static AiSettings Normalize(AiSettings settings)
     {
@@ -222,6 +223,53 @@ public sealed class AiSettingsStore
 
         if (string.IsNullOrWhiteSpace(settings.Provider))
             settings.Provider = AiProviders.GuessId(settings.BaseUrl);
+
+        var providerId = (settings.Provider ?? "").Trim();
+        if (providerId.StartsWith(AiProviders.SavedPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var savedId = providerId[AiProviders.SavedPrefix.Length..];
+            var saved = settings.Profiles.FirstOrDefault(p => string.Equals(p.Id, savedId, StringComparison.OrdinalIgnoreCase));
+            if (saved is null) settings.Provider = AiProviders.BuiltinId;
+            return settings;
+        }
+
+        if (string.Equals(providerId, AiProviders.BuiltinId, StringComparison.OrdinalIgnoreCase))
+            return settings;
+
+        // 旧版可能选的是预设或 custom：有地址/模型就收进「我的模型」，否则回到内置。
+        var preset = AiProviders.Resolve(providerId);
+        var baseUrl = string.IsNullOrWhiteSpace(settings.BaseUrl) ? preset.BaseUrl : settings.BaseUrl.Trim();
+        var model = string.IsNullOrWhiteSpace(settings.Model) ? preset.Model : settings.Model.Trim();
+        if (baseUrl.Length == 0 || model.Length == 0)
+        {
+            settings.Provider = AiProviders.BuiltinId;
+            return settings;
+        }
+
+        var profile = settings.Profiles.FirstOrDefault(p =>
+            string.Equals(p.BaseUrl, baseUrl, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p.Model, model, StringComparison.OrdinalIgnoreCase));
+        if (profile is null)
+        {
+            profile = new AiModelProfile
+            {
+                Name = preset.IsCustom ? "我的模型" : preset.Name,
+                BaseUrl = baseUrl,
+                Model = model,
+                ApiKey = (settings.ApiKey ?? "").Trim()
+            };
+            settings.Profiles.Add(profile);
+        }
+        else
+        {
+            if (profile.Name.Length == 0) profile.Name = preset.IsCustom ? "我的模型" : preset.Name;
+            if (profile.ApiKey.Length == 0) profile.ApiKey = (settings.ApiKey ?? "").Trim();
+        }
+
+        settings.Provider = AiProviders.SavedPrefix + profile.Id;
+        settings.BaseUrl = profile.BaseUrl;
+        settings.Model = profile.Model;
+        settings.ApiKey = profile.ApiKey;
         return settings;
     }
 }

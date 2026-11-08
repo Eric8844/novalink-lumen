@@ -759,9 +759,9 @@
                     <StackPanel x:Name="AiPanel" Spacing="16" Visibility="Collapsed">
                         <Border Style="{StaticResource GlassCard}">
                             <StackPanel Spacing="14">
-                                <TextBlock Text="AI 辅助" Style="{StaticResource TextSectionTitle}" />
+                                <TextBlock Text="AI 帮忙看报错" Style="{StaticResource TextSectionTitle}" />
                                 <TextBlock Style="{StaticResource TextBody}" TextWrapping="Wrap"
-                                           Text="游戏崩溃或启动失败时，启动器可以把诊断和日志尾部交给你选择的 AI 服务分析，给出可能的原因与处理步骤。只有点「用 AI 分析这次错误」时才会发送，平时不会上传任何内容。" />
+                                           Text="游戏崩溃或启动失败时，可以让 AI 看看最近的日志，告诉你可能的原因和下一步。只有你点「让 AI 看看」时才会发送，平时不会上传任何内容。" />
 
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
@@ -769,86 +769,36 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="4">
-                                        <TextBlock Text="用 AI 分析错误" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="让 AI 帮忙" FontSize="13.5" FontWeight="SemiBold" />
                                         <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
-                                                   Text="关闭后崩溃弹窗不再显示 AI 按钮，已保存的 Key 不会被删除。" />
+                                                   Text="关掉后，崩溃提示里不会再出现 AI 按钮；已经添加的模型会保留。" />
                                     </StackPanel>
                                     <ToggleSwitch x:Name="AiEnabledSwitch" Grid.Column="1" VerticalAlignment="Center"
                                                   AutomationProperties.AutomationId="SettingsAiEnabled"
                                                   OnContent="已开启" OffContent="已关闭" Toggled="AiEnabled_Toggled" />
                                 </Grid>
 
-                                <StackPanel Spacing="6">
-                                    <TextBlock Text="服务商" FontSize="13" FontWeight="SemiBold" />
-                                    <ComboBox x:Name="AiProviderBox" Height="40" HorizontalAlignment="Stretch"
-                                              Foreground="{StaticResource BrushText}" Background="{StaticResource BrushField}"
-                                              BorderBrush="{StaticResource BrushFieldBorder}"
-                                              AutomationProperties.AutomationId="SettingsAiProvider"
-                                              SelectionChanged="AiProvider_Changed" />
-                                    <TextBlock x:Name="AiProviderHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
-                                        <TextBlock Text="我的模型" FontSize="12.5" VerticalAlignment="Center"
-                                                   Foreground="{StaticResource BrushTextSecondary}" />
-                                        <Button x:Name="AiAddModelButton" Content="添加我的模型" Style="{StaticResource GhostButton}"
-                                                Height="36" Padding="14,0" Click="AddAiModel_Click"
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="选择模型" FontSize="13" FontWeight="SemiBold" />
+                                    <StackPanel x:Name="AiModelList" Spacing="8" />
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <Button x:Name="AiAddModelButton" Content="添加模型" Style="{StaticResource AccentButton}"
+                                                Height="38" Padding="16,0" Click="AddAiModel_Click"
                                                 AutomationProperties.AutomationId="SettingsAiAddModel" />
-                                        <Button x:Name="AiEditModelButton" Content="编辑" Style="{StaticResource GhostButton}"
-                                                Height="36" Padding="14,0" Click="EditAiModel_Click"
-                                                AutomationProperties.AutomationId="SettingsAiEditModel" />
-                                        <Button x:Name="AiDeleteModelButton" Content="删除" Style="{StaticResource GhostButton}"
-                                                Height="36" Padding="14,0" Click="DeleteAiModel_Click"
-                                                AutomationProperties.AutomationId="SettingsAiDeleteModel" />
+                                        <Button x:Name="AiTestButton" Content="测试连接" Style="{StaticResource GhostButton}"
+                                                Height="38" Padding="14,0" Click="TestAi_Click"
+                                                AutomationProperties.AutomationId="SettingsAiTest" />
                                     </StackPanel>
-                                    <TextBlock x:Name="AiSavedHintText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
 
-                                <StackPanel x:Name="AiKeySection" Spacing="6">
-                                    <TextBlock Text="API Key" FontSize="13" FontWeight="SemiBold" />
-                                    <PasswordBox x:Name="AiKeyBox" Height="40" CornerRadius="10"
-                                                 AutomationProperties.AutomationId="SettingsAiKey"
-                                                 PasswordRevealMode="Peek"
-                                                 PlaceholderText="粘贴该服务商控制台里的 API Key" />
-                                    <TextBlock x:Name="AiKeyPathText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
-                                </StackPanel>
-
-                                <Border x:Name="AiBuiltinBox" Padding="12,10" CornerRadius="12" Background="{StaticResource BrushFillSubtle}"
-                                        BorderBrush="{StaticResource BrushBorderSubtle}" BorderThickness="1" Visibility="Collapsed">
-                                    <TextBlock x:Name="AiBuiltinText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
-                                </Border>
-
-                                <StackPanel Spacing="6">
-                                    <TextBlock Text="接口地址" FontSize="13" FontWeight="SemiBold" />
-                                    <TextBox x:Name="AiBaseUrlBox" Style="{StaticResource FieldBox}"
-                                             AutomationProperties.AutomationId="SettingsAiBaseUrl"
-                                             PlaceholderText="https://.../v1" />
-                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
-                                               Text="填服务商文档里的 OpenAI 兼容地址，通常以 /v1 结尾；也可以直接粘完整的 .../chat/completions 地址。切换服务商时会自动填入该服务商的默认地址。" />
-                                </StackPanel>
-
-                                <StackPanel Spacing="6">
-                                    <TextBlock Text="模型" FontSize="13" FontWeight="SemiBold" />
-                                    <TextBox x:Name="AiModelBox" Style="{StaticResource FieldBox}"
-                                             AutomationProperties.AutomationId="SettingsAiModel"
-                                             PlaceholderText="服务商文档里的模型名" />
-                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
-                                               Text="不同服务商的模型名不一样，并且 Key 不能跨服务商使用。" />
-                                </StackPanel>
-
-                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <Button x:Name="AiSaveButton" Content="保存" Style="{StaticResource AccentButton}"
-                                            Height="38" Padding="18,0" Click="SaveAi_Click" />
-                                    <Button x:Name="AiTestButton" Content="测试连接" Style="{StaticResource GhostButton}"
-                                            Height="38" Padding="14,0" Click="TestAi_Click" />
-                                    <Button x:Name="AiClearButton" Content="清除 Key" Style="{StaticResource GhostButton}"
-                                            Height="38" Padding="14,0" Click="ClearAiKey_Click" />
-                                </StackPanel>
-
-                                <TextBlock x:Name="AiStatusText" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="AiStatusText" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource BrushTextSecondary}" />
 
                                 <Border Padding="12,10" CornerRadius="12" Background="{StaticResource BrushFillSubtle}"
                                         BorderBrush="{StaticResource BrushBorderSubtle}" BorderThickness="1">
-                                    <TextBlock Style="{StaticResource TextSmall}" TextWrapping="Wrap"
-                                               Text="隐私：发送前会隐去 --accessToken、会话令牌、UUID 与 Windows 用户名；只发送最近 120 行日志，不发送完整日志和账号信息。Key 只保存在本机 ai.json，不写进 lumen.json，不会随配置导出。" />
+                                    <TextBlock FontSize="11.5" TextWrapping="Wrap"
+                                               Foreground="{StaticResource BrushTextSecondary}"
+                                               Text="发送前会隐藏账号、令牌和电脑用户名，只带上最近 120 行日志。模型信息只保存在这台电脑上，不会跟着配置导出。" />
                                 </Border>
                             </StackPanel>
                         </Border>

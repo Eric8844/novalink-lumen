@@ -236,7 +236,7 @@ public static class CrashDialog
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var analyze = new Button
         {
-            Content = "用 AI 分析这次错误",
+            Content = "让 AI 看看",
             Height = 34,
             Padding = new Thickness(14, 0, 14, 0),
             CornerRadius = new CornerRadius(9),
@@ -247,8 +247,8 @@ public static class CrashDialog
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(analyze, "CrashAiAnalyze");
         row.Children.Add(analyze);
         var hint = Text(LumenRuntime.Ai.IsConfigured
-            ? "把脱敏后的诊断与最近 " + tail.Count + " 行日志发给设置里选择的 AI 服务，不含令牌、UUID 和用户名。"
-            : "还没有配置 AI 服务：设置 → AI 辅助。", 11.5, false, ThemeManager.TextSecondary);
+            ? "把这次报错和最近 " + tail.Count + " 行日志发给设置里选的模型，不含账号、令牌和电脑用户名。"
+            : "还没有选模型：设置 → AI 辅助。", 11.5, false, ThemeManager.TextSecondary);
         hint.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(hint);
         section.Children.Add(row);
@@ -263,7 +263,7 @@ public static class CrashDialog
             row.Children.Clear();
             var busy = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             busy.Children.Add(new ProgressRing { IsActive = true, Width = 18, Height = 18 });
-            busy.Children.Add(Text("AI 正在分析…（通常 5–20 秒）", 12, false, ThemeManager.TextSecondary));
+            busy.Children.Add(Text("AI 正在看…（通常 5–20 秒）", 12, false, ThemeManager.TextSecondary));
             row.Children.Add(busy);
             resultHost.Visibility = Visibility.Collapsed;
             resultHost.Children.Clear();
@@ -281,17 +281,17 @@ public static class CrashDialog
             row.Children.Clear();
             if (!result.Ok)
             {
-                row.Children.Add(Text(result.Error ?? "AI 分析失败。", 12.5, false, ThemeManager.TextSecondary));
+                row.Children.Add(Text(result.Error ?? "AI 没能看明白这次报错。", 12.5, false, ThemeManager.TextSecondary));
                 analyze.IsEnabled = true;
-                analyze.Content = "重试 AI 分析";
+                analyze.Content = "再看一次";
                 row.Children.Add(analyze);
                 return;
             }
 
             analyze.IsEnabled = true;
-            analyze.Content = "重新分析";
+            analyze.Content = "重新看看";
             row.Children.Add(analyze);
-            row.Children.Add(Text("由 AI 生成，仅供参考", 11.5, false, ThemeManager.TextSecondary));
+            row.Children.Add(Text("AI 说的，仅供参考", 11.5, false, ThemeManager.TextSecondary));
 
             var body = Text(result.Text, 12.5, false, ThemeManager.Text);
             body.IsTextSelectionEnabled = true;
@@ -308,7 +308,7 @@ public static class CrashDialog
 
             var copy = new Button
             {
-                Content = "复制分析结果",
+                Content = "复制这段",
                 Height = 30,
                 Padding = new Thickness(12, 0, 12, 0),
                 CornerRadius = new CornerRadius(8),
