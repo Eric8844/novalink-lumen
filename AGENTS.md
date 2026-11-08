@@ -52,6 +52,15 @@ makensis 本机在 `D:\AI service\desktop\.cache\nsis\nsis-3.0.4.1\Bin`，需手
 - `LaunchService.cs:265` 正则丢反斜杠 → `InferJavaMajor` 恒返回 8。
 - `Settings.JavaArgs`、`Width/Height/Fullscreen` 未接入启动参数。
 
+## 测试执行约定（硬约束，2026-11-08）
+
+启动器测试一律后台进行，不能打断用户：
+
+- 启动用 `Start-Process -WindowStyle Hidden`；如果窗口仍然出现，立即 `ShowWindow(SW_HIDE)` 或移到屏幕外（例如 `-32000,-32000`），不要 `SetForegroundWindow` / `AppActivate`，不要把窗口切到前台。
+- 抓图必须无窗口：用 `PrintWindow`（`PW_RENDERFULLCONTENT`）或 `Windows.Graphics.Capture`，禁止 `CopyFromScreen` 截用户桌面或前台窗口。抓不到时先检查窗口是否被隐藏/最小化导致不渲染，**不要为了抓图把窗口显示出来**。
+- 启动前静音：备份 `%LOCALAPPDATA%\NovaLink Lumen\LauncherData\lumen.json`，临时写 `musicAutoplay=false`、`musicLastWasPlaying=false`、`musicVolume=0`、`backgroundVideoSound=false`；结束把文件恢复。**测试期间不得播放音乐、音效或视频声音。**
+- 测试结束关闭测试实例、恢复被改的 `lumen.json` / `ai.json`，并确认没有残留 `NovaLink.Lumen` 进程。
+
 ## 改完怎么验证
 
 - 能构建：`dotnet build ... -p:Platform=x64` 无错。
