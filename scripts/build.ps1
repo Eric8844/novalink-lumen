@@ -23,6 +23,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+
+# makensis 打 150MB+ 的包时会在 %TEMP% 里建一个 40MB 的内存映射文件。
+# 本机 %TEMP% 指向 C:\Users\...\Temp 时会被安全软件拦下，报
+#   Internal compiler error #12345: error creating mmap
+# 把 TEMP/TMP 指到仓库自己的临时目录就正常了（实测 118MB 包 1 分钟出）。
+$nsisTemp = Join-Path $root "dist\.nsis-temp"
+if (-not (Test-Path $nsisTemp)) { New-Item -ItemType Directory -Force -Path $nsisTemp | Out-Null }
+$env:TEMP = $nsisTemp
+$env:TMP = $nsisTemp
 Set-Location $root
 
 # ---------------------------------------------------------------------------

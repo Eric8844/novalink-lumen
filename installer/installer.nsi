@@ -54,7 +54,11 @@ OutFile "${OUT}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\NovaLink Lumen"
 InstallDirRegKey HKCU "Software\${APP_ID}" "InstallDir"
-SetCompressor /SOLID lzma
+; /SOLID 会把整包压成一个块，需要把 40MB+ 的压缩数据一次性映射进地址空间；
+; 装上 sidecar（node.exe + node_modules，约 150MB）后 makensis 直接报
+; "Internal compiler error #12345: error creating mmap"。/FINAL 同样是 LZMA，
+; 但按块压缩、内存占用小得多，代价是产物大几 MB。
+SetCompressor /FINAL lzma
 BrandingText "${APP_NAME} ${APP_VERSION_DISPLAY}"
 
 VIProductVersion "1.5.2.0"
