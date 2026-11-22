@@ -1,0 +1,29 @@
+{
+    "schema":  1,
+    "version":  "1.5.2",
+    "archivedAtUtc":  "2026-11-22T09:45:41Z",
+    "gitTag":  "v1.5.2",
+    "gitCommit":  "b0660f98280cb9b14a1888b0d518cc2913287ddc",
+    "installer":  {
+                      "name":  "NovaLinkLumen-WinUI-Setup-1.5.2.exe",
+                      "bytes":  124199603,
+                      "sha256":  "64FB773747B3F0CF2F596E1964E3A081D440D213965D14A4E6A65ED864FE0899"
+                  },
+    "sourceArchive":  {
+                          "name":  "source-1.5.2.tar.gz",
+                          "sha256":  "D1C709942FE5ABE7943973E5C138CB67E5CF6DA68AD609982A8110DD8F11CC7A"
+                      },
+    "releaseTree":  {
+                        "files":  7999,
+                        "totalBytes":  416900580,
+                        "fingerprintSha256":  "99E24038D0FCFC1AE64C6A934B66DB16D86A8A6E9FAD4EBBA7918D048589228A"
+                    },
+    "buildHost":  {
+                      "dotnetSdk":  "10.0.403",
+                      "rid":  "win-x64",
+                      "nsis":  "v3.10",
+                      "platform":  "x64"
+                  },
+    "githubRelease":  "https://github.com/Eric8844/novalink-lumen-releases/releases/tag/v1.5.2",
+    "notes":  "由 scripts/archive-release.ps1 生成；本文件存在即表示归档完成"
+}
