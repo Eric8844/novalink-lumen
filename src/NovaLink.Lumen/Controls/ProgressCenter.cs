@@ -91,6 +91,19 @@ public static class ProgressCenter
     private static readonly List<ProgressTask> Tasks = new();
     private static readonly List<ProgressHistoryEntry> History = new();
     private static string? _selectedId;
+    // 启动任务按「阶段」报百分比，每个阶段都会从 0 重新起算。直接平均到总进度上，
+    // 用户看到的就是「100% → 1% → 100%」来回跳。这里给每个任务记一个只进不退的高水位。
+    private static readonly Dictionary<string, double> _highWater = new();
+    // 总进度条的显示值：只增不减，直到下一次 Start() 新任务才归零。
+    private static double _shownPercent;
+
+    private static double TaskOverall(ProgressTask task)
+    {
+        var raw = Math.Clamp(task.Percent ?? 0, 0, 100);
+        if (!_highWater.TryGetValue(task.Id, out var high) || raw > high)
+            _highWater[task.Id] = raw;
+        return _highWater[task.Id];
+    }
     private static DateTime _lastBytesAt;
     private static long _lastBytes;
     private static bool _historyLoaded;
@@ -113,9 +126,23 @@ public static class ProgressCenter
             var speed = active.Sum(t => t.Speed);
             // 启动任务是按阶段报百分比的，没有字节分母；只有连百分比都没有时才算「不确定进度」。
             var indeterminate = total <= 0 && active.All(t => t.Indeterminate);
-            var percent = total > 0
-                ? Math.Clamp(bytes * 100.0 / total, 0, 100)
-                : Math.Clamp(active.Average(t => t.Percent ?? 0), 0, 100);
+            // 有启动任务时，总进度就用它自己的阶段表（准备 2% → 版本 5% → Java 8% →
+            // 校验/补全 10~75% → 参数 80% → 起进程 92% → 运行 100%），
+            // 不再和它内部的下载任务相加，否则同一段下载会被算两遍。
+            var launch = active.FirstOrDefault(t => t.Kind == "launch");
+            var percent = launch is not null
+                ? Math.Clamp(TaskOverall(launch), 0, 100)
+                : total > 0
+                    ? Math.Clamp(bytes * 100.0 / total, 0, 100)
+                    : Math.Clamp(active.Average(TaskOverall), 0, 100);
+            // 最后一道闸：只要还有任务在跑，界面上那个总进度数字就绝不后退。
+            // （任务切换、旧回调、任务被替换成「已完成」都会让计算值瞬间变小，
+            //   用户看到的就是进度条回弹。这里只在 Start() 新任务时归零。）
+            _shownPercent = Math.Max(_shownPercent, percent);
+            percent = _shownPercent;
+            // 任务结束后把高水位清掉，否则同一个实例下一次启动会直接顶在 100%。
+            foreach (var key in _highWater.Keys.Where(k => active.All(t => t.Id != k)).ToList())
+                _highWater.Remove(key);
             return new ProgressAggregate(active.Count, percent, bytes, total, speed, indeterminate);
         }
     }
@@ -279,6 +306,7 @@ public static class ProgressCenter
             Tasks.RemoveAll(t => t.Id == id);
             Tasks.Add(task);
             _selectedId = id;
+            _shownPercent = 0;   // 新一轮任务，总进度从头开始
         }
         Changed?.Invoke();
         return task;
@@ -293,7 +321,17 @@ public static class ProgressCenter
             if (task is null) return;
             if (!string.IsNullOrWhiteSpace(title)) task.Title = title;
             if (!string.IsNullOrWhiteSpace(phase)) task.Phase = phase;
-            if (percent is not null) { task.Percent = percent; task.Indeterminate = false; }
+            if (percent is not null)
+            {
+                // 启动任务按阶段上报，但阶段回调、进程状态回调、旧队列回调会交错到达；
+                // 这里统一钳成「只进不退」，界面（任务行、总进度、托盘胶囊）都读这个值。
+                var value = task.Kind == "launch"
+                    ? Math.Max(percent.Value, _highWater.TryGetValue(id, out var high) ? high : 0)
+                    : percent.Value;
+                task.Percent = value;
+                task.Indeterminate = false;
+                if (task.Kind == "launch") _highWater[id] = value;
+            }
             if (indeterminate is not null) task.Indeterminate = indeterminate.Value;
             if (message is not null) task.Message = message;
             if (bytes is not null)

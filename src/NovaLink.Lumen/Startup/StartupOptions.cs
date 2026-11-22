@@ -30,6 +30,12 @@ public sealed class StartupOptions
     /// <summary>本次启动开启实验性功能：启动器插件（对应设置里的同名开关，只对本次进程生效）。</summary>
     public const string FlagExperimentalPlugins = "--experimental-plugins";
 
+    /// <summary>显示性能 HUD（背景帧率 / 窗口帧率 / 帧时间 / 1% Low）。</summary>
+    public const string FlagPerfHud = "--perf-hud";
+
+    /// <summary>固定背景渲染帧率上限，用于排查高刷屏/波动；0 表示按默认 60fps 自适应。</summary>
+    public const string FlagFpsLimit = "--fps-limit";
+
     /// <summary>本进程是否以安全模式运行（禁用插件）。</summary>
     public bool SafeMode { get; init; }
 
@@ -50,6 +56,12 @@ public sealed class StartupOptions
 
     /// <summary>本次启动是否开启实验性功能「启动器插件」（设置里的开关打开时也算开启）。</summary>
     public bool ExperimentalPlugins { get; init; }
+
+    /// <summary>是否显示性能 HUD。</summary>
+    public bool PerfHud { get; init; }
+
+    /// <summary>固定背景渲染帧率上限；0 表示默认（60fps，交互优先）。</summary>
+    public int FpsLimit { get; init; }
 
     /// <summary>是否完全禁止加载插件。</summary>
     public bool PluginsDisabled => SafeMode || NoPlugins;
@@ -81,6 +93,8 @@ public sealed class StartupOptions
         var restore = false;
         var includeCache = false;
         var experimentalPlugins = false;
+        var perfHud = false;
+        var fpsLimit = 0;
         string? dataRoot = null;
 
         for (var i = 0; i < args.Count; i++)
@@ -108,6 +122,16 @@ public sealed class StartupOptions
                 case FlagExperimentalPlugins:
                     experimentalPlugins = true;
                     break;
+                case FlagPerfHud:
+                    perfHud = true;
+                    break;
+                case FlagFpsLimit:
+                    if (i + 1 < args.Count && int.TryParse(args[i + 1], out var limitNext))
+                    {
+                        fpsLimit = limitNext;
+                        i++;
+                    }
+                    break;
                 case FlagDataRoot:
                     if (i + 1 < args.Count && !string.IsNullOrWhiteSpace(args[i + 1]))
                     {
@@ -118,6 +142,9 @@ public sealed class StartupOptions
                 default:
                     if (arg.StartsWith(FlagDataRoot + "=", StringComparison.OrdinalIgnoreCase))
                         dataRoot = arg[(FlagDataRoot.Length + 1)..];
+                    else if (arg.StartsWith(FlagFpsLimit + "=", StringComparison.OrdinalIgnoreCase) &&
+                             int.TryParse(arg[(FlagFpsLimit.Length + 1)..], out var limitInline))
+                        fpsLimit = limitInline;
                     break;
             }
         }
@@ -127,6 +154,10 @@ public sealed class StartupOptions
         if (IsTruthy("NOVALINK_DEV_MODE")) dev = true;
         if (IsTruthy("NOVALINK_RESTORE_DATA_BACKUP")) restore = true;
         if (IsTruthy("NOVALINK_EXPERIMENTAL_PLUGINS")) experimentalPlugins = true;
+        if (IsTruthy("NOVALINK_PERF_HUD")) perfHud = true;
+        if (fpsLimit == 0 && int.TryParse(Environment.GetEnvironmentVariable("NOVALINK_FPS_LIMIT"), out var limitEnv))
+            fpsLimit = limitEnv;
+        fpsLimit = fpsLimit <= 0 ? 0 : Math.Clamp(fpsLimit, 10, 240);
         if (string.IsNullOrWhiteSpace(dataRoot)) dataRoot = Environment.GetEnvironmentVariable("NOVALINK_DATA_ROOT");
 
         if (!string.IsNullOrWhiteSpace(dataRoot))
@@ -143,6 +174,8 @@ public sealed class StartupOptions
             RestoreDataBackup = restore,
             BackupIncludeCache = includeCache,
             ExperimentalPlugins = experimentalPlugins,
+            PerfHud = perfHud,
+            FpsLimit = fpsLimit,
             DataRoot = string.IsNullOrWhiteSpace(dataRoot) ? null : dataRoot
         };
     }
@@ -164,6 +197,8 @@ public sealed class StartupOptions
         // 设置页「从备份恢复」用它重启一次：恢复必须在服务初始化之前发生。
         if (restoreDataBackup && !RestoreDataBackup) parts.Add(FlagRestoreDataBackup);
         if (DevMode) parts.Add(FlagDevMode);
+        if (PerfHud) parts.Add(FlagPerfHud);
+        if (FpsLimit > 0) parts.Add(FlagFpsLimit + " " + FpsLimit);
         if (BackupIncludeCache) parts.Add(FlagBackupIncludeCache);
         if (DataRoot is not null) parts.Add(FlagDataRoot + " \"" + DataRoot + "\"");
         return string.Join(' ', parts);

@@ -29,6 +29,8 @@ public sealed partial class VersionsPage : Page
     public VersionsPage()
     {
         InitializeComponent();
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
         EnsureBusy().Hide();
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
@@ -228,6 +230,7 @@ public sealed partial class VersionsPage : Page
             Padding = new Thickness(12, 11, 12, 11),
             BorderThickness = new Thickness(1)
         };
+        GlassPanes.Watch(row);
         ApplyRowSelection(row, selected);
         var grid = new Grid { ColumnSpacing = 11 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
@@ -243,16 +246,20 @@ public sealed partial class VersionsPage : Page
         };
         if (hasIcon)
         {
-            iconHost.Background = new ImageBrush { ImageSource = new BitmapImage(new Uri(item.Icon)), Stretch = Stretch.UniformToFill };
+            // 封面按显示尺寸解码：原来按原图解码，12 张卡一次性铺开要几十毫秒。
+        var icon = new BitmapImage { DecodePixelWidth = 96, DecodePixelType = DecodePixelType.Logical };
+        try { icon.UriSource = new Uri(item.Icon); } catch { }
+        iconHost.Background = new ImageBrush { ImageSource = icon, Stretch = Stretch.UniformToFill };
         }
         else
         {
-            iconHost.Child = new TextBlock
-            {
-                Text = LoaderMark(item.Loader), FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Foreground = ThemeManager.Brush("BrushText", ThemeManager.Text)
-            };
+            // 没有自定义封面时用「加载器图标」：原版 / Fabric / Forge / NeoForge / Quilt / OptiFine。
+            // 图标在 Assets/Loaders 下，128×128 PNG，按品牌色 + 白色符号画出来，不依赖联网。
+            var mark = new BitmapImage { DecodePixelWidth = 96, DecodePixelType = DecodePixelType.Logical };
+            try { mark.UriSource = new Uri("ms-appx:///Assets/Brands/" + LoaderIconKey(item.Loader) + ".png"); } catch { }
+            iconHost.Background = new ImageBrush { ImageSource = mark, Stretch = Stretch.UniformToFill };
+            iconHost.BorderThickness = new Thickness(0);
+            iconHost.CornerRadius = new CornerRadius(13);
         }
         Grid.SetColumn(iconHost, 0);
         grid.Children.Add(iconHost);
@@ -265,7 +272,7 @@ public sealed partial class VersionsPage : Page
         });
         text.Children.Add(new TextBlock
         {
-            Text = item.Loader == "Vanilla" ? "内核 " + item.Kernel : item.Loader + " " + item.LoaderVersion,
+            Text = item.Loader == "Vanilla" ? "Minecraft " + item.Kernel : item.Loader + " " + item.LoaderVersion,
             FontSize = 10.5, Foreground = (Brush)Application.Current.Resources["BrushTextSecondary"],
             TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 190
         });
@@ -317,7 +324,7 @@ public sealed partial class VersionsPage : Page
         DetailScroll.Visibility = Visibility.Visible;
         DetailName.Text = item.Name;
         DetailLoaderBadge.Text = item.Loader.ToUpperInvariant();
-        DetailKernelBadge.Text = "内核 " + item.Kernel;
+        DetailKernelBadge.Text = "Minecraft " + item.Kernel;
         var dataMode = item.Isolated ? "单独隔离" : "共享数据目录";
         DetailSub.Text = (item.Loader == "Vanilla"
             ? "原版实例 · " + item.Kernel
@@ -344,6 +351,17 @@ public sealed partial class VersionsPage : Page
         "Quilt" => "Q",
         "OptiFine" => "O",
         _ => "M"
+    };
+
+    /// <summary>加载器 → Assets/Loaders 下的图标文件名（未知加载器退回原版草方块）。</summary>
+    private static string LoaderIconKey(string loader) => loader switch
+    {
+        "Fabric" => "fabric",
+        "Forge" => "forge",
+        "NeoForge" => "neoforge",
+        "Quilt" => "quilt",
+        "OptiFine" => "optifine",
+        _ => "vanilla"
     };
 
     private static string Relative(long unixMs)
@@ -497,11 +515,5 @@ public sealed partial class VersionsPage : Page
     private void Install_Click(object sender, RoutedEventArgs e)
     {
         ShellPage.Current?.OpenVanillaInstall();
-    }
-
-    private async void Loader_Click(object sender, RoutedEventArgs e)
-    {
-        await InstallVersionDialog.ShowAsync(XamlRoot);
-        await ReloadAsync();
     }
 }

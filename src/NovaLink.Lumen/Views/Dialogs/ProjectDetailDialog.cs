@@ -1,4 +1,4 @@
-using Microsoft.UI.Text;
+﻿using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -71,39 +71,43 @@ public static class ProjectDetailDialog
 
         content.Children.Add(BuildHero(project, instance, installedVersion));
         if (project.Gallery.Count > 0) content.Children.Add(BuildGallery(project, modal));
+        // 只展示「简介」：Modrinth 的 Body 是整篇 markdown 介绍（常带上千字、表格、规则），
+        // 塞进弹窗读起来太长。简介为空时才退回头 200 字，保证不至于一片空白。
+        var intro = Clean(project.Description ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(intro))
+        {
+            var body = Clean(project.Body ?? string.Empty);
+            intro = body.Length > 200 ? body[..200].TrimEnd() + "…" : body;
+        }
         var zhIntro = new TextBlock
         {
-            Text = "正在翻译简介…", FontSize = 12, LineHeight = 21, TextWrapping = TextWrapping.Wrap,
+            Text = "正在把简介翻成中文…", FontSize = 12, LineHeight = 21, TextWrapping = TextWrapping.Wrap,
             Foreground = ThemeManager.BrushTextSecondary
         };
-        content.Children.Add(SectionTitle("中文简介"));
+        content.Children.Add(SectionTitle("简介"));
         content.Children.Add(zhIntro);
-        _ = TranslateIntroAsync(zhIntro, Clean(project.Description + "\n\n" + project.Body));
-        content.Children.Add(SectionTitle("English original"));
-        content.Children.Add(new TextBlock
-        {
-            Text = Clean(project.Description + "\n\n" + project.Body),
-            FontSize = 12, LineHeight = 21, TextWrapping = TextWrapping.Wrap,
-            Foreground = ThemeManager.BrushTextSecondary
-        });
+        _ = TranslateIntroAsync(zhIntro, intro);
 
         var dependencyText = new TextBlock
         {
-            Text = "正在读取依赖…", FontSize = 11, TextWrapping = TextWrapping.Wrap,
+            Text = "正在检查需要的前置…", FontSize = 11, TextWrapping = TextWrapping.Wrap,
             Foreground = Muted
         };
-        content.Children.Add(SectionTitle("必需依赖"));
+        content.Children.Add(SectionTitle("需要的前置"));
         content.Children.Add(dependencyText);
+        // 依赖做成可点的一行：图标 + 名字 + 一句简介，点进去看完整详情。
+        var dependencyList = new StackPanel { Spacing = 6 };
+        content.Children.Add(dependencyList);
 
         content.Children.Add(SectionTitle("版本与文件"));
         var versionTitle = new TextBlock
         {
-            Text = "正在读取全部版本…", FontSize = 13.5, FontWeight = FontWeights.SemiBold,
+            Text = "正在读取版本列表…", FontSize = 13.5, FontWeight = FontWeights.SemiBold,
             Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis
         };
         var versionSub = new TextBlock
         {
-            Text = "点击进入版本选择，加载时会显示骨架动画。",
+            Text = "点这里可以挑选具体版本。",
             FontSize = 10, Foreground = Faint, TextWrapping = TextWrapping.Wrap
         };
         var versionCopy = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
@@ -126,8 +130,8 @@ public static class ProjectDetailDialog
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Height = 58, Padding = new Thickness(13, 8, 13, 8),
             CornerRadius = new CornerRadius(13),
-            Background = FillSubtle,
-            BorderBrush = FieldEdge,
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+            BorderBrush = GlassRim,
             BorderThickness = new Thickness(1),
             IsEnabled = true,
             Content = versionGrid
@@ -139,7 +143,7 @@ public static class ProjectDetailDialog
         };
         var dependenciesToggle = new ToggleSwitch
         {
-            Header = "同时安装必需依赖（推荐）", IsOn = true, Margin = new Thickness(0, 4, 0, 0)
+            Header = "一并安装需要的前置（推荐）", IsOn = true, Margin = new Thickness(0, 4, 0, 0)
         };
         var fileInfo = new TextBlock
         {
@@ -159,8 +163,8 @@ public static class ProjectDetailDialog
         {
             Content = "更改", Height = 30, MinWidth = 62, Padding = new Thickness(12, 0, 12, 0),
             CornerRadius = new CornerRadius(9),
-            Background = FillSubtle,
-            BorderBrush = FieldEdge,
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+            BorderBrush = GlassRim,
             BorderThickness = new Thickness(1), Foreground = ThemeManager.BrushTextSecondary
         };
         var folderGrid = new Grid { ColumnSpacing = 8 };
@@ -178,10 +182,13 @@ public static class ProjectDetailDialog
         };
         var status = new TextBlock
         {
-            Text = installedVersion is null ? "选择版本后即可安装。" : "当前已安装 · " + installedVersion,
+            Text = installedVersion is null ? "先选一个版本，就能安装了。" : "当前已安装 · " + installedVersion,
             FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Muted
         };
         content.Children.Add(versionButton);
+        // 版本列表要等一次网络往返：先铺两行骨架，弹窗里这块就不会空白一片。
+        var versionSkeleton = Skeleton.VersionList();
+        content.Children.Add(versionSkeleton);
         content.Children.Add(fileBox);
         content.Children.Add(fileInfo);
         content.Children.Add(SectionTitle("保存位置"));
@@ -225,7 +232,7 @@ public static class ProjectDetailDialog
             if (currentVersion is null)
             {
                 versionTitle.Text = "选择版本";
-                versionSub.Text = "按游戏版本与加载器折叠浏览全部版本。";
+                versionSub.Text = "按游戏版本和加载器分组，挑一个合适的。";
                 return;
             }
             var type = string.IsNullOrWhiteSpace(currentVersion.VersionType) ? "release" : currentVersion.VersionType;
@@ -233,7 +240,7 @@ public static class ProjectDetailDialog
             var compatible = VersionPickerDialog.IsCompatible(currentVersion, instance, project.ProjectType);
             versionSub.Text = "游戏 " + string.Join(" / ", currentVersion.GameVersions.Take(4))
                               + " · " + string.Join(" / ", currentVersion.Loaders)
-                              + (compatible ? "" : " · 与当前实例不匹配");
+                              + (compatible ? "" : " · 和当前实例的版本不一致");
         }
 
         versionButton.Click += async (_, _) =>
@@ -274,19 +281,21 @@ public static class ProjectDetailDialog
         {
             try
             {
-                versionTitle.Text = "正在读取推荐版本…";
-                versionSub.Text = "点击进入版本选择，加载全部版本时会显示骨架动画。";
+                versionTitle.Text = "正在挑选合适的版本…";
+                versionSub.Text = "点这里可以挑选具体版本。";
                 var game = project.ProjectType == "mod" ? instance?.Kernel ?? "" : "";
                 var loader = project.ProjectType == "mod" ? LoaderTag(instance?.Loader) : "";
                 var quick = await LumenRuntime.Modrinth.VersionsAsync(project.ProjectId, game, loader);
                 if (quick.Count == 0)
                     quick = await LumenRuntime.Modrinth.VersionsAsync(project.ProjectId, "", "");
                 versions = quick.ToList();
+                // 版本到了就撤掉骨架（成功、空列表、失败三条路径都会走到这一句之后）。
+                if (versionSkeleton.Parent is Panel skeletonOwner) skeletonOwner.Children.Remove(versionSkeleton);
                 versionButton.IsEnabled = versions.Count > 0;
                 if (versions.Count == 0)
                 {
                     versionTitle.Text = "没有可用版本";
-                    versionSub.Text = "这个项目暂时没有公开下载文件。";
+                    versionSub.Text = "这个项目目前还没有公开的下载文件。";
                     status.Text = "这个项目没有可下载版本。";
                     return;
                 }
@@ -306,16 +315,17 @@ public static class ProjectDetailDialog
                     currentVersion = target;
                     RefreshFiles();
                     RefreshVersionSummary();
-                    status.Text = "已选中推荐版本，点击上方可浏览全部版本。";
+                    status.Text = "已经帮你选好推荐版本，想换就点上方。";
                     await LoadDependenciesAsync();
                 }
             }
             catch (Exception ex)
             {
+                if (versionSkeleton.Parent is Panel skeletonOwner) skeletonOwner.Children.Remove(versionSkeleton);
                 versionButton.IsEnabled = false;
                 versionTitle.Text = "读取版本失败";
                 versionSub.Text = ex.Message;
-                status.Text = "读取版本失败：" + ex.Message;
+                status.Text = "没能读取版本列表：" + ex.Message;
             }
         }
 
@@ -323,26 +333,23 @@ public static class ProjectDetailDialog
         {
             try
             {
+                dependencyList.Children.Clear();
                 if (currentVersion is null) return;
                 var requirements = currentVersion.Dependencies
                     .Where(d => d.DependencyType == "required" && !string.IsNullOrWhiteSpace(d.ProjectId))
                     .Select(d => d.ProjectId!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (requirements.Count == 0) { dependencyText.Text = "无必需依赖。"; return; }
-                var names = new List<string>();
+                if (requirements.Count == 0) { dependencyText.Text = "不需要额外的前置。"; return; }
+                dependencyText.Text = "还需要 " + requirements.Count + " 个前置；点一项看看它是什么，已经装过的会自动跳过。";
                 foreach (var id in requirements)
                 {
-                    try
-                    {
-                        var dep = await LumenRuntime.Modrinth.ProjectAsync(id);
-                        if (dep is not null) names.Add(dep.Title);
-                    }
-                    catch { }
+                    ModrinthProject? dep = null;
+                    try { dep = await LumenRuntime.Modrinth.ProjectAsync(id); } catch { }
+                    if (dep is null) continue;
+                    var installed = instance is not null && DependencyAlreadyInstalled(instance, dep);
+                    dependencyList.Children.Add(BuildDependencyRow(dep, installed, modal, instance, root));
                 }
-                dependencyText.Text = names.Count > 0
-                    ? "需要 " + names.Count + " 个依赖：" + string.Join("、", names)
-                    : "需要 " + requirements.Count + " 个依赖，安装时会自动解析。";
             }
-            catch (Exception ex) { dependencyText.Text = "依赖读取失败：" + ex.Message; }
+            catch (Exception ex) { dependencyText.Text = "没能检查前置：" + ex.Message; }
         }
 
         async Task InstallAsync()
@@ -354,7 +361,7 @@ public static class ProjectDetailDialog
             }
             if (currentVersion is null || currentFile is null)
             {
-                await MessageDialog.ShowAsync(root, "无法安装", "请选择可下载的版本与文件。");
+                await MessageDialog.ShowAsync(root, "无法安装", "先选一个版本和文件吧。");
                 return;
             }
             var targetPath = await SaveLocationDialog.PickSaveFileAsync(selectedFolder, currentFile.Filename);
@@ -388,7 +395,7 @@ public static class ProjectDetailDialog
                 var path = await LumenRuntime.Modrinth.InstallToPathAsync(currentFile, targetPath, reporter);
                 status.Text = "已安装 " + Path.GetFileName(path) + " 到 " + folder;
                 progress.Value = 100;
-                ProgressCenter.Log(taskId, "主文件已写入 " + path);
+                ProgressCenter.Log(taskId, "文件已保存到 " + path);
                 modal.PrimaryText = "再次安装";
                 if (dependenciesToggle.IsOn)
                     await InstallDependenciesAsync(instance, currentVersion, status, progress, folder, taskId);
@@ -397,8 +404,8 @@ public static class ProjectDetailDialog
             catch (Exception ex)
             {
                 AppLog.Error("modrinth", "安装项目失败", ex);
-                status.Text = "安装失败：" + ex.Message;
-                ProgressCenter.Finish(taskId, "安装失败：" + ex.Message, failed: true);
+                status.Text = "安装没成功：" + ex.Message;
+                ProgressCenter.Finish(taskId, "安装没成功：" + ex.Message, failed: true);
             }
         }
 
@@ -428,6 +435,14 @@ public static class ProjectDetailDialog
             {
                 var project = await LumenRuntime.Modrinth.ProjectAsync(dependency.ProjectId!);
                 if (project is null) continue;
+                // 实例里已经装了这个项目（同 mod id / slug）就不要再装一份：
+                // 之前会无条件再下一个，结果是 mods 目录里出现两个版本的同名模组。
+                if (DependencyAlreadyInstalled(instance, project))
+                {
+                    AppLog.Info("modrinth", "前置已经装过，跳过：" + project.Title);
+                    if (taskId is not null) ProgressCenter.Log(taskId, "前置已经装过，跳过：" + project.Title);
+                    continue;
+                }
                 var loader = project.ProjectType == "mod" ? LoaderTag(instance.Loader) : "";
                 var versions = await LumenRuntime.Modrinth.VersionsAsync(project.ProjectId, instance.Kernel, loader);
                 var candidate = versions.FirstOrDefault(v => v.VersionType == "release") ?? versions.FirstOrDefault();
@@ -439,13 +454,13 @@ public static class ProjectDetailDialog
                     : Path.Combine(instance.GameDir, ModrinthService.FolderFor(project.ProjectType));
                 Directory.CreateDirectory(folder);
                 done++;
-                status.Text = "安装依赖 " + done + "/" + requirements.Count + " · " + project.Title;
+                status.Text = "正在装前置 " + done + "/" + requirements.Count + " · " + project.Title;
                 progress.Value = Math.Min(98, 80 + done * 18.0 / Math.Max(1, requirements.Count));
                 if (taskId is not null)
                 {
-                    ProgressCenter.Update(taskId, "安装依赖", Math.Min(98, 80 + done * 18.0 / Math.Max(1, requirements.Count)),
-                        "依赖 " + done + "/" + requirements.Count + " · " + project.Title);
-                    ProgressCenter.Log(taskId, "依赖 " + done + "/" + requirements.Count + " · " + project.Title + " → " + folder);
+                    ProgressCenter.Update(taskId, "安装前置", Math.Min(98, 80 + done * 18.0 / Math.Max(1, requirements.Count)),
+                        "前置 " + done + "/" + requirements.Count + " · " + project.Title);
+                    ProgressCenter.Log(taskId, "前置 " + done + "/" + requirements.Count + " · " + project.Title + " → " + folder);
                 }
                 await LumenRuntime.Modrinth.InstallFileAsync(project, candidate, file, folder);
             }
@@ -455,10 +470,161 @@ public static class ProjectDetailDialog
             }
         }
         status.Text = requirements.Count == 0
-            ? "安装完成，无额外依赖。"
-            : "安装完成，已处理 " + done + "/" + requirements.Count + " 个依赖。";
+            ? "装好了，没有额外的前置需要处理。"
+            : "装好了，一并处理了 " + done + "/" + requirements.Count + " 个前置。";
         progress.Value = 100;
     }
+
+
+
+        /// <summary>依赖行：图标 + 名字 + 一句简介 + 状态，点一下关掉当前弹窗并打开那个项目的详情。</summary>
+        private static FrameworkElement BuildDependencyRow(ModrinthProject project, bool installed,
+            GlassModal modal, InstanceSummary? instance, XamlRoot root)
+        {
+            var grid = new Grid { ColumnSpacing = 10 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconBox = new Border
+            {
+                Width = 30, Height = 30, CornerRadius = new CornerRadius(9),
+                Background = ThemeManager.Brush("BrushField", ThemeManager.ControlFill),
+                BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.CardBorder),
+                BorderThickness = new Thickness(1)
+            };
+            if (!string.IsNullOrWhiteSpace(project.IconUrl))
+            {
+                try
+                {
+                    var image = new Image { Stretch = Stretch.UniformToFill };
+                    var bitmap = new BitmapImage { DecodePixelWidth = 60, DecodePixelType = DecodePixelType.Logical };
+                    bitmap.UriSource = new Uri(project.IconUrl);
+                    image.Source = bitmap;
+                    iconBox.Child = image;
+                }
+                catch { }
+            }
+            grid.Children.Add(iconBox);
+
+            var copy = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            copy.Children.Add(new TextBlock
+            {
+                Text = project.Title, FontSize = 12, Foreground = ThemeManager.BrushText,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var description = project.Description ?? "";
+            if (description.Length > 72) description = description[..72] + "…";
+            var descriptionBlock = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(description) ? "暂无简介" : description,
+                FontSize = 10, Foreground = ThemeManager.BrushTextTertiary,
+                TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 2, TextWrapping = TextWrapping.Wrap
+            };
+            copy.Children.Add(descriptionBlock);
+            // 依赖简介也是英文原文：后台翻成中文，翻不出来就保留英文。
+            _ = TranslateDependencyIntroAsync(descriptionBlock, description);
+            Grid.SetColumn(copy, 1);
+            grid.Children.Add(copy);
+
+            var badge = new TextBlock
+            {
+                Text = installed ? "已安装" : "看看 ›",
+                FontSize = 10,
+                Foreground = installed ? ThemeManager.Brush("BrushMint", ThemeManager.Accent) : ThemeManager.BrushTextSecondary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(badge, 2);
+            grid.Children.Add(badge);
+
+            var row = new Border
+            {
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(10),
+                Background = ThemeManager.Brush("BrushFillSoft", ThemeManager.ControlFill),
+                BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.CardBorder),
+                BorderThickness = new Thickness(1),
+                Child = grid
+            };
+            Motion.Hover(row, 1.01f, 0f);
+            row.Tapped += async (_, _) =>
+            {
+                try
+                {
+                    // 同一时刻只允许一个玻璃弹窗：先关掉自己，再打开依赖的详情。
+                    modal.Close();
+                    await Task.Delay(140);
+                    await ShowAsync(root, project, instance);
+                }
+                catch (Exception ex) { AppLog.Warn("modrinth", "打开依赖详情失败：" + ex.Message); }
+            };
+            return row;
+        }
+
+        /// <summary>实例里是否已经装了这个项目（按 jar 内的 mod id / slug 归一化比对）。</summary>
+        private static bool DependencyAlreadyInstalled(InstanceSummary instance, ModrinthProject project)
+        {
+            try
+            {
+                var folder = Path.Combine(instance.GameDir, ModrinthService.FolderFor(project.ProjectType));
+                if (!Directory.Exists(folder)) return false;
+                var wanted = new List<string>();
+                if (!string.IsNullOrWhiteSpace(project.Slug)) wanted.Add(NormalizeId(project.Slug));
+                if (!string.IsNullOrWhiteSpace(project.Title)) wanted.Add(NormalizeId(project.Title));
+                foreach (var jar in Directory.EnumerateFiles(folder, "*.jar"))
+                {
+                    var id = ReadModId(jar);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    var candidate = NormalizeId(id);
+                    if (candidate.Length < 3) continue;
+                    foreach (var want in wanted)
+                    {
+                        if (want.Length < 3) continue;
+                        if (candidate == want || candidate.Contains(want) || want.Contains(candidate)) return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string NormalizeId(string value)
+            => new string(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+        /// <summary>读 jar 里的模组 id：Fabric 看 fabric.mod.json 的 id，Forge/NeoForge 看 mods.toml 的 modId。</summary>
+        private static string? ReadModId(string jarPath)
+        {
+            try
+            {
+                using var zip = System.IO.Compression.ZipFile.OpenRead(jarPath);
+                var fabric = zip.GetEntry("fabric.mod.json");
+                if (fabric is not null)
+                {
+                    using var stream = fabric.Open();
+                    using var doc = System.Text.Json.JsonDocument.Parse(stream);
+                    if (doc.RootElement.TryGetProperty("id", out var id) &&
+                        id.ValueKind == System.Text.Json.JsonValueKind.String)
+                        return id.GetString();
+                }
+                foreach (var entry in zip.Entries)
+                {
+                    if (entry.FullName is not ("META-INF/mods.toml" or "META-INF/neoforge.mods.toml")) continue;
+                    using var reader = new StreamReader(entry.Open());
+                    var text = reader.ReadToEnd();
+                    var marker = text.IndexOf("modId", StringComparison.OrdinalIgnoreCase);
+                    if (marker < 0) continue;
+                    var quoteIndex = text.IndexOf('"', marker);
+                    var singleIndex = text.IndexOf('\'', marker);
+                    if (quoteIndex < 0 || (singleIndex >= 0 && singleIndex < quoteIndex)) quoteIndex = singleIndex;
+                    if (quoteIndex < 0) continue;
+                    var quote = text[quoteIndex];
+                    var close = text.IndexOf(quote, quoteIndex + 1);
+                    if (close > quoteIndex) return text.Substring(quoteIndex + 1, close - quoteIndex - 1).Split(',')[0].Trim();
+                }
+            }
+            catch { }
+            return null;
+        }
 
     private static FrameworkElement BuildHero(ModrinthProject project, InstanceSummary? instance, string? installedVersion)
     {
@@ -507,7 +673,7 @@ public static class ProjectDetailDialog
         var stats = new TextBlock
         {
             Text = ShortNumber(project.Downloads) + " 下载 · " + ShortNumber(project.Followers) + " 关注 · "
-                   + (project.License?.Name ?? "未标注许可") + (installedVersion is null ? "" : " · 已安装 " + installedVersion),
+                   + (project.License?.Name ?? "未注明授权") + (installedVersion is null ? "" : " · 已安装 " + installedVersion),
             FontSize = 10, Foreground = Faint, TextWrapping = TextWrapping.Wrap
         };
         copy.Children.Add(stats);
@@ -515,8 +681,8 @@ public static class ProjectDetailDialog
         grid.Children.Add(copy);
 
         var links = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
-        AddLink(links, "源码", project.SourceUrl);
-        AddLink(links, "问题", project.IssuesUrl);
+        AddLink(links, "源代码", project.SourceUrl);
+        AddLink(links, "问题反馈", project.IssuesUrl);
         AddLink(links, "Wiki", project.WikiUrl);
         Grid.SetColumn(links, 2);
         grid.Children.Add(links);
@@ -537,7 +703,8 @@ public static class ProjectDetailDialog
                 BorderBrush = GlassRim,
                 BorderThickness = new Thickness(1), Child = image
             };
-            border.Tapped += (_, _) => ImageViewer.Show(modal, item.Url);
+            // 缩略图先出画面，原图在后台加载好再淡入（raw_url 才是原图，url 是 350px 缩略图）。
+            border.Tapped += (_, _) => ImageViewer.Show(modal, item.Url, item.RawUrl);
             // 缩略图轻微放大 + 逐张入场，提示可点开看大图。
             Motion.Hover(border, 1.02f, 0f);
             Motion.RowIn(border, index++, 7);
@@ -559,8 +726,8 @@ public static class ProjectDetailDialog
     private static Border Chip(string text) => new()
     {
         CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2, 7, 2),
-        Background = FillSubtle,
-        BorderBrush = FieldEdge,
+        Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+        BorderBrush = GlassRim,
         BorderThickness = new Thickness(1),
         Child = new TextBlock { Text = text, FontSize = 9, Foreground = Muted }
     };
@@ -572,8 +739,8 @@ public static class ProjectDetailDialog
         {
             Content = label, Height = 26, Padding = new Thickness(10, 0, 10, 0),
             CornerRadius = new CornerRadius(8), FontSize = 9.5,
-            Background = FillSoft,
-            BorderBrush = FieldEdge,
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+            BorderBrush = GlassRim,
             BorderThickness = new Thickness(1), Foreground = Muted
         };
         button.Click += async (_, _) =>
@@ -594,7 +761,7 @@ public static class ProjectDetailDialog
 
     private static string FormatSize(long bytes)
     {
-        if (bytes <= 0) return "未知大小";
+        if (bytes <= 0) return "大小不明";
         string[] units = { "B", "KB", "MB", "GB" };
         double size = bytes;
         var unit = 0;
@@ -612,6 +779,21 @@ public static class ProjectDetailDialog
     /// <summary>翻译最多等 4 秒：没配通道或网络慢时先收尾，别让「正在翻译简介…」一直转圈。</summary>
     private const int TranslationTimeoutMs = 4000;
 
+    /// <summary>依赖行用的轻量翻译：失败/超时就保留英文原文，不写「看下方原文」那种提示。</summary>
+    private static async Task TranslateDependencyIntroAsync(TextBlock target, string source)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(source)) return;
+            var translate = LumenRuntime.Modrinth.TranslateToChineseAsync(source);
+            var finished = await Task.WhenAny(translate, Task.Delay(TranslationTimeoutMs));
+            if (!ReferenceEquals(finished, translate)) return;
+            var translated = await translate;
+            if (!string.IsNullOrWhiteSpace(translated) && !string.Equals(translated, source, StringComparison.Ordinal))
+                target.Text = translated;
+        }
+        catch { }
+    }
     private static async Task TranslateIntroAsync(TextBlock target, string source)
     {
         try
@@ -622,7 +804,7 @@ public static class ProjectDetailDialog
             {
                 AppLog.Warn("projects", "翻译简介超时（" + TranslationTimeoutMs + "ms），回落到英文原文");
                 _ = ObserveAsync(translate);
-                target.Text = "暂时没有中文简介，请直接看下方英文原文。";
+                target.Text = "简介还没翻好，下面是英文原文。";
                 return;
             }
 
@@ -634,7 +816,7 @@ public static class ProjectDetailDialog
         catch (Exception ex)
         {
             AppLog.Warn("projects", "翻译简介失败：" + ex.Message);
-            target.Text = "暂时没有中文简介，请直接看下方英文原文。";
+            target.Text = "简介还没翻好，下面是英文原文。";
         }
     }
 

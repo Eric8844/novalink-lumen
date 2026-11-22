@@ -50,6 +50,33 @@ public sealed class LaunchService
     public event Action<GameState>? StateChanged;
     public event Action<string, double, string>? Stage;
 
+    // PCL2 式进度：每次启动按「阶段权重」累加，而不是各阶段各自报 0-100% 再平均。
+    // 总进度 = Σ(已完成阶段的权重) + 当前阶段权重 × 当前阶段局部进度。
+    // 这样每个阶段只在它自己的权重区间里推进，天然单调，不会出现回跳。
+    private static readonly (string Phase, double Weight)[] StagePlan =
+    {
+        ("准备启动", 2),
+        ("读取版本", 3),
+        ("准备 Java", 5),
+        ("校验游戏文件", 65),
+        ("构建参数", 5),
+        ("启动进程", 5),
+        ("等待游戏窗口", 15),
+    };
+
+    /// <summary>上报某个阶段的局部进度（0-100），由 StagePlan 换算成总进度。</summary>
+    private void Report(string phase, double localPercent, string message)
+    {
+        var index = -1;
+        for (var i = 0; i < StagePlan.Length; i++)
+            if (string.Equals(StagePlan[i].Phase, phase, StringComparison.Ordinal)) { index = i; break; }
+        if (index < 0) { Stage?.Invoke(phase, 100, message); return; }
+        var before = 0d;
+        for (var i = 0; i < index; i++) before += StagePlan[i].Weight;
+        var total = Math.Clamp(before + StagePlan[index].Weight * Math.Clamp(localPercent, 0, 100) / 100, 0, 100);
+        Stage?.Invoke(phase, total, message);
+    }
+
     public GameState State { get; private set; } =
         new(GamePhase.Idle, "", "", 0, default, "");
 
@@ -76,12 +103,17 @@ public sealed class LaunchService
 
     public bool IsRunning => _process is { HasExited: false };
 
+    /// <summary>用户主动点「停止游戏」时置位：被杀掉的进程退出码不是 0，
+    /// 但这属于正常关闭，不该弹崩溃窗口、也不该回退性能设置。</summary>
+    private volatile bool _stoppedByUser;
+
     public void Kill()
     {
         try
         {
             if (_process is { HasExited: false })
             {
+                _stoppedByUser = true;
                 State = State with { Message = "正在关闭游戏…" };
                 StateChanged?.Invoke(State);
                 _process.Kill(true);
@@ -97,7 +129,7 @@ public sealed class LaunchService
         var startedAt = DateTimeOffset.Now;
         _startedAt = startedAt;
         SetState(GamePhase.Preparing, instance.Id, instance.Name, 0, startedAt, "正在检查 Java 与启动参数");
-        Stage?.Invoke("准备启动", 6, "正在检查 Java 与启动参数");
+        Report("准备启动", 100, "正在检查 Java 与启动参数");
 
         var root = _settings.Settings.GameRoot;
         var gameDir = string.IsNullOrWhiteSpace(instance.GameDir) ? root : instance.GameDir;
@@ -109,24 +141,36 @@ public sealed class LaunchService
         var version = await ResolveVersionAsync(instance.Id, ct);
         if (version is null) throw new InvalidOperationException("找不到版本配置：" + instance.Id);
         if (string.IsNullOrWhiteSpace(version.MainClass)) throw new InvalidOperationException("版本配置缺少主类，无法启动");
-        Stage?.Invoke("读取版本", 12, "已读取 " + instance.Name + " 的版本配置");
+        Report("读取版本", 100, "已读取 " + instance.Name + " 的版本配置");
 
         var java = await ResolveJavaAsync(version, ct);
         Emit("[Lumen] Java " + java.Major + " · " + java.Path);
         Emit("[Lumen] 版本 " + instance.Name + "（内核 " + version.Kernel + "）");
-        Stage?.Invoke("准备 Java", 20, "使用 Java " + java.Major + " 运行时");
+        Report("准备 Java", 100, "使用 Java " + java.Major + " 运行时");
 
         var natives = Path.Combine(root, "versions", instance.Id, "natives");
-        Directory.CreateDirectory(natives);
-        Stage?.Invoke("校验游戏文件", 30, "正在检查 libraries、客户端与资源文件");
+        // 目录创建失败不要直接抛：安全软件（例如火绒的自定义防护）会拦未签名程序在这里建目录，
+        // 这种情况下面会改到 %TEMP% 下的临时 natives 目录，不该因此把整个启动拦下来。
+        try { Directory.CreateDirectory(natives); }
+        catch (Exception ex) { AppLog.Warn("launch", "创建 natives 目录失败：" + ex.Message + "（稍后退到临时目录）"); }
+        // 隔离实例的 config 目录常带着「只读」属性（PCL2 解压/拷贝出来的），模组在启动阶段写配置
+        // 就会抛 AccessDenied（典型症状：c2me 在 prelaunch 写 config/c2me.toml 失败，整个启动崩掉）。
+        // 属性归零不影响文件内容，属于启动前必须做的「确保可写」。
+        var configDir = Path.Combine(root, "versions", instance.Id, "config");
+        var clearedConfig = ClearReadOnly(configDir);
+        if (clearedConfig > 0)
+            AppLog.Info("launch", "已解除 " + clearedConfig + " 个配置文件的只读属性：" + configDir);
+        // natives 只是一次性解压产物：实例目录写不进去就换到 %TEMP%，不要因此拦住启动。
+        natives = EnsureNativesWritable(natives, instance.Id);
+        Report("校验游戏文件", 0, "正在检查 libraries、客户端与资源文件");
         var installProgress = new Progress<DownloadProgress>(report =>
-            // 启动前补全文件也走同一条总进度，不再按 30/44/58 这种分段百分比跳。
-            Stage?.Invoke("校验游戏文件", 30 + Math.Clamp(report.Percent, 0, 100) * 0.28, report.Message));
+            // 启动前补全文件也走同一条总进度，权重由 StagePlan 统一换算（这里只报局部百分比）。
+            Report("校验游戏文件", report.Percent, report.Message));
         await EnsureInstallAsync(instance.Id, installProgress, ct);
 
         var classpath = BuildClasspath(version, root);
         if (classpath.Count == 0) throw new InvalidOperationException("类路径为空，请检查版本文件是否完整");
-        Stage?.Invoke("构建参数", 58, "正在生成 JVM 与游戏参数");
+        Report("构建参数", 100, "正在生成 JVM 与游戏参数");
 
         // 本次启动是否启用高性能模式：JVM 参数、进程优先级、定时精度都由它决定；
         // 崩溃自动回退时改的是设置文件，不回头改本次启动。
@@ -167,8 +211,11 @@ public sealed class LaunchService
             var code = -1;
             try { code = process.ExitCode; } catch { }
             Emit("[Lumen] 进程结束，退出码 " + code);
+            // 用户主动停止时退出码不会是 0，但那不是崩溃：不分析日志、不回退设置、不弹崩溃窗。
+            var userStopped = _stoppedByUser;
+            _stoppedByUser = false;
             CrashDiagnosis? diagnosis = null;
-            if (code != 0)
+            if (code != 0 && !userStopped)
             {
                 try
                 {
@@ -180,15 +227,18 @@ public sealed class LaunchService
             // 崩溃自动回退：非 0 退出且本次确实启用了高性能模式时，关掉它并记录原因，
             // 下次启动就是保守配置；正常退出（code==0）完全不动设置。
             var rolledBack = false;
-            if (code != 0 && _performanceEnabledThisLaunch)
+            if (code != 0 && !userStopped && _performanceEnabledThisLaunch)
             {
                 rolledBack = RollbackPerformanceMode(diagnosis?.Title, code);
                 _performanceEnabledThisLaunch = false;
             }
             RecordPlaytime(instance.Id, startedAt);
-            SetState(code == 0 ? GamePhase.Exited : GamePhase.Crashed, instance.Id, instance.Name,
+            var crashed = code != 0 && !userStopped;
+            SetState(crashed ? GamePhase.Crashed : GamePhase.Exited, instance.Id, instance.Name,
                 State.Pid, _startedAt,
-                code == 0 ? "游戏进程已退出" : "游戏崩溃 · " + (diagnosis?.Title ?? "异常退出"),
+                crashed
+                    ? "游戏崩溃 · " + (diagnosis?.Title ?? "异常退出")
+                    : userStopped ? "已手动关闭游戏" : "游戏进程已退出",
                 code, diagnosis, rolledBack);
             Exited?.Invoke(code);
         };
@@ -196,7 +246,7 @@ public sealed class LaunchService
         _process = process;
         Emit("[Lumen] 启动命令：" + java.Path);
         SetState(GamePhase.Starting, instance.Id, instance.Name, 0, startedAt, "正在启动 Java 进程");
-        Stage?.Invoke("启动进程", 76, "正在创建 Java 进程");
+        Report("启动进程", 100, "正在创建 Java 进程");
         try
         {
             if (!process.Start()) throw new InvalidOperationException("无法创建游戏进程");
@@ -214,8 +264,41 @@ public sealed class LaunchService
             throw;
         }
         SetState(GamePhase.Running, instance.Id, instance.Name, process.Id, startedAt, "游戏运行中");
-        Stage?.Invoke("运行中", 100, "游戏进程已启动 · PID " + process.Id);
+        // 进程起来 ≠ 启动完成。PCL 的做法是「游戏窗口出现」才算启动完毕，
+        // 这里也一样：先停在「等待游戏窗口」，窗口出现后再把进度推到 100%。
+        _ = WatchGameWindowAsync(process, instance, startedAt);
         return process.Id;
+    }
+
+    /// <summary>游戏主窗口是否已经出现（LaunchDialog 用它决定何时显示「启动完毕」）。</summary>
+    public bool MainWindowReady { get; private set; }
+
+    private async Task WatchGameWindowAsync(Process process, InstanceSummary instance, DateTimeOffset startedAt)
+    {
+        MainWindowReady = false;
+        try
+        {
+            for (var i = 0; i < 900; i++)   // 最多等 3 分钟（大整合包首启会很久）
+            {
+                if (process.HasExited) return;
+                process.Refresh();
+                if (process.MainWindowHandle != IntPtr.Zero)
+                {
+                    MainWindowReady = true;
+                    Report("等待游戏窗口", 100, "游戏窗口已出现 · PID " + process.Id);
+                    SetState(GamePhase.Running, instance.Id, instance.Name, process.Id, startedAt,
+                        "启动完毕 · 游戏运行中");
+                    Emit("[Lumen] 游戏窗口已出现，启动完毕");
+                    return;
+                }
+                await Task.Delay(200).ConfigureAwait(false);
+            }
+            AppLog.Warn("launch", "等待游戏窗口超时（3 分钟）：可能仍在加载模组或窗口被系统挡住");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("launch", "等待游戏窗口失败：" + ex.Message);
+        }
     }
 
     /// <summary>写入实例的「上次启动」时间。InstanceMeta 是实例页/首页展示的同一个数据源，
@@ -288,9 +371,9 @@ public sealed class LaunchService
     /// while forcing the two first-run flags that would otherwise block the main menu.</summary>
     private static void EnsureClientOptions(string gameDir)
     {
+        var path = Path.Combine(gameDir, "options.txt");
         try
         {
-            var path = Path.Combine(gameDir, "options.txt");
             var lines = File.Exists(path) ? File.ReadAllLines(path).ToList() : new List<string>();
             SetOption(lines, "lang", "zh_cn");
             SetOption(lines, "onboardAccessibility", "false");
@@ -301,7 +384,38 @@ public sealed class LaunchService
         catch (Exception ex)
         {
             AppLog.Warn("launch", "写入 options.txt 失败：" + ex.Message);
+            AppLog.Warn("launch", DescribeEnvironment(path, ex));
         }
+    }
+
+    /// <summary>诊断用：把「谁在什么身份下、对哪个路径、拿到什么错误码」一次性写进日志。</summary>
+    private static string DescribeEnvironment(string path, Exception ex)
+    {
+        var who = "?";
+        try { who = System.Security.Principal.WindowsIdentity.GetCurrent().Name; } catch { }
+        var elevated = "?";
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            elevated = new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator) ? "是" : "否";
+        }
+        catch { }
+
+        var exists = File.Exists(path) ? "存在" : "不存在";
+        var attrs = "?";
+        try { attrs = exists == "存在" ? File.GetAttributes(path).ToString() : "-"; } catch (Exception e2) { attrs = "读属性失败 " + e2.GetType().Name; }
+        var raw = "?";
+        try
+        {
+            using var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+            raw = "可写 (" + fs.Length + " B)";
+        }
+        catch (Exception e2) { raw = e2.GetType().Name + " 0x" + e2.HResult.ToString("X8"); }
+
+        return "诊断：身份=" + who + " 管理员=" + elevated + " 进程=" + (Environment.Is64BitProcess ? "x64" : "x86") +
+               " 文件=" + exists + " 属性=" + attrs + " 直接打开=" + raw +
+               " 原错误=" + ex.GetType().Name + " 0x" + ex.HResult.ToString("X8");
     }
 
     private static void SetOption(List<string> lines, string key, string value)
@@ -339,7 +453,7 @@ public sealed class LaunchService
         {
             Emit("[Lumen] 未找到合适的 Java " + required + "，正在自动下载并注册…");
             var reporter = new Progress<DownloadProgress>(p =>
-                Stage?.Invoke("下载 Java " + required, 16,
+                Stage?.Invoke("下载 Java " + required, 6,
                     string.IsNullOrWhiteSpace(p.Message) ? "正在下载 Java " + required : p.Message));
             var installed = await _javaInstaller.EnsureAsync(required, reporter, ct);
             if (installed is not null)
@@ -529,7 +643,8 @@ public sealed class LaunchService
         var root = _settings.Settings.GameRoot;
         var version = await ResolveVersionAsync(id, ct) ?? throw new InvalidOperationException("找不到版本配置：" + id);
         var natives = Path.Combine(root, "versions", id, "natives");
-        Directory.CreateDirectory(natives);
+        try { Directory.CreateDirectory(natives); }
+        catch (Exception ex) { AppLog.Warn("launch", "创建 natives 目录失败：" + ex.Message); }
 
         var plan = new List<DownloadItem>();
         var nativeJars = new List<string>();
@@ -723,13 +838,225 @@ public sealed class LaunchService
 
     private void ExtractNatives(List<string> nativeJars, string natives)
     {
+        // 先把整个 natives 目录的只读属性清掉：PCL2 之类的工具解出来的文件常带 ReadOnly，
+        // 之后 File.Copy(overwrite:true) 会直接抛 AccessDenied，表现为「原生库没复制成功 + 游戏起不来」。
+        ClearReadOnly(natives);
+        try { Directory.CreateDirectory(natives); } catch { }
         foreach (var jar in nativeJars.Distinct())
         {
             if (!File.Exists(jar)) continue;
-            try { ZipFile.ExtractToDirectory(jar, natives, true); }
+            try { ExtractJar(jar, natives); }
             catch (Exception ex) { AppLog.Warn("launch", "解压原生库失败 " + Path.GetFileName(jar) + "：" + ex.Message); }
         }
         FlattenNatives(natives);
+    }
+
+    /// <summary>
+    /// 逐条目解压。以前用 <see cref="ZipFile.ExtractToDirectory(string,string,bool)"/>：
+    /// 它遇到第一个写不进去的条目（例如 jar 里的 META-INF/ 目录条目、或被杀软锁住的签名文件）
+    /// 就把整个 jar 全部放弃，结果 natives 目录是空的，游戏必然起不来。
+    /// 现在一个条目失败只丢它自己，其余 DLL 照常解出。
+    /// </summary>
+    private static void ExtractJar(string jar, string natives)
+    {
+        using var archive = ZipFile.OpenRead(jar);
+        var failed = 0;
+        foreach (var entry in archive.Entries)
+        {
+            var name = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+            if (name.Length == 0) continue;
+            // META-INF 只是 jar 的清单/签名，对运行原生库没有任何用处；
+            // 而且写它很容易被杀软的文件保护规则命中，直接跳过，少一堆无意义的告警。
+            if (name.StartsWith("META-INF" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            var target = Path.Combine(natives, name);
+            try
+            {
+                if (name.EndsWith(Path.DirectorySeparatorChar))
+                {
+                    Directory.CreateDirectory(target);
+                    continue;
+                }
+                var folder = Path.GetDirectoryName(target);
+                if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+                if (entry.Length == 0) continue;
+                entry.ExtractToFile(target, true);
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                if (failed <= 3) AppLog.Warn("launch", "解压原生条目不成功 " + name + "：" + ex.Message);
+            }
+        }
+        if (failed > 0)
+            AppLog.Warn("launch", Path.GetFileName(jar) + " 有 " + failed + " 个条目没解出来（其余已解出）");
+    }
+
+    /// <summary>
+    /// 去掉目录树里的「只读」属性。只改属性、不动内容，遇到占用/无权限的单个文件直接跳过。
+    /// 返回清掉的个数，调用方负责写日志。
+    /// </summary>
+    /// <summary>
+    /// 启动前确认 natives/config 目录真的可写。写不进去时的典型症状：
+    /// 原生库复制全部 AccessDenied，紧接着模组在 prelaunch 写配置失败、整个启动崩掉
+    /// （c2me 写 config/c2me.toml 就是这么崩的）。常见原因是上一个游戏进程还没退干净、
+    /// 仍然占着这些文件，这时给一句能直接照做的提示，比让玩家去看 Java 堆栈有用。
+    /// </summary>
+    private static void EnsureInstanceWritable(string natives, string configDir)
+    {
+        if (!Directory.Exists(configDir))
+        {
+            try { Directory.CreateDirectory(configDir); }
+            catch { return; }
+        }
+
+        foreach (var dir in new[] { natives, configDir })
+        {
+            var probe = Path.Combine(dir, ".lumen-write-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                           4096, FileOptions.DeleteOnClose))
+                {
+                    stream.WriteByte(0);
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                AppLog.Warn("launch", "实例目录不可写：" + dir);
+                throw new InvalidOperationException(DescribeWriteFailure(dir, ex));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("launch", "实例目录可写性检测跳过 " + dir + "：" + ex.Message);
+            }
+        }
+
+        // 新建临时文件成功不代表「能覆盖已有文件」：游戏还在跑时，natives 里的 DLL 被 JVM 以
+        // 独占方式映射着，File.Copy(overwrite) 就会 AccessDenied。所以再拿一个已存在的 DLL
+        // 试独占打开——这才是「游戏没退干净」最直接的证据。
+        try
+        {
+            var sample = Directory.Exists(natives)
+                ? Directory.EnumerateFiles(natives, "*.dll", SearchOption.TopDirectoryOnly).FirstOrDefault()
+                : null;
+            if (sample is not null)
+            {
+                using var stream = new FileStream(sample, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                stream.ReadByte();
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            AppLog.Warn("launch", "原生库被占用：" + natives);
+            throw new InvalidOperationException(
+                "检测到该实例的原生库正在被占用，说明上一次的游戏进程还没有退出：\n" + natives +
+                "\n请先关闭游戏窗口；如果窗口已经关了，就在任务管理器里结束残留的 javaw.exe / java.exe，然后再启动一次。");
+        }
+    }
+
+    /// <summary>
+    /// 给本次启动挑一个「真的能写」的 natives 目录。实例目录写不进去（只读介质、权限收紧、
+    /// 另一个进程占着）时不硬报错，而是退到 %TEMP%\NovaLinkLumen\natives\&lt;实例&gt;：
+    /// 原生库只是一次性解压产物，放哪儿都能被 -Djava.library.path 指到，玩家不必为此卡住启动。
+    /// </summary>
+    private static string EnsureNativesWritable(string instanceNatives, string instanceId)
+    {
+        if (IsDirectoryWritable(instanceNatives)) return instanceNatives;
+
+        var fallback = Path.Combine(Path.GetTempPath(), "NovaLinkLumen", "natives", SafeFolder(instanceId));
+        try
+        {
+            Directory.CreateDirectory(fallback);
+            if (IsDirectoryWritable(fallback))
+            {
+                AppLog.Warn("launch", "实例 natives 不可写，改用临时目录：" + fallback);
+                return fallback;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("launch", "临时 natives 目录不可用：" + ex.Message);
+        }
+
+        return instanceNatives;
+    }
+
+    private static string SafeFolder(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = value.Select(c => invalid.Contains(c) ? '_' : c).ToArray();
+        return new string(chars);
+    }
+
+    private static bool IsDirectoryWritable(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var probe = Path.Combine(dir, ".lumen-write-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                       4096, FileOptions.DeleteOnClose))
+            {
+                stream.WriteByte(0);
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string DescribeWriteFailure(string dir, Exception ex)
+    {
+        var reason = ex is UnauthorizedAccessException ? "拒绝访问" : "被占用";
+        return "实例目录不可写（" + reason + "）：" + dir +
+               "\n常见原因：上一次的游戏进程还没退出，仍占着 natives/config；或者杀毒软件拦住了写入。" +
+               "\n请先结束残留的 javaw.exe / java.exe 再试；仍然失败就以管理员身份运行一次启动器。";
+    }
+
+    /// <summary>
+    /// 复制文件，但先清掉目标文件的只读属性。Windows 上 File.Copy(overwrite:true) 遇到只读目标
+    /// 直接抛 AccessDenied —— natives 复制失败就是这么来的（源文件从只读介质解出来会带属性）。
+    /// </summary>
+    private static void CopyClearingReadOnly(string source, string destination, bool overwrite)
+    {
+        if (overwrite && File.Exists(destination))
+        {
+            try
+            {
+                var attributes = File.GetAttributes(destination);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(destination, attributes & ~FileAttributes.ReadOnly);
+            }
+            catch { }
+        }
+        File.Copy(source, destination, overwrite);
+    }
+
+    private static int ClearReadOnly(string directory)
+    {
+        if (!Directory.Exists(directory)) return 0;
+        var cleared = 0;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) == 0) continue;
+                    File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                    cleared++;
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("launch", "清理只读属性失败 " + directory + "：" + ex.Message);
+        }
+        return cleared;
     }
 
     /// <summary>
@@ -751,7 +1078,7 @@ public sealed class LaunchService
             foreach (var source in dlls)
             {
                 var name = Path.GetFileName(source);
-                try { File.Copy(source, Path.Combine(natives, name), true); }
+                try { CopyClearingReadOnly(source, Path.Combine(natives, name), true); }
                 catch (Exception ex) { AppLog.Warn("launch", "复制原生库失败 " + name + "：" + ex.Message); }
                 foreach (var folder in new[] { "java", "jna", "lwjgl", "netty" })
                 {

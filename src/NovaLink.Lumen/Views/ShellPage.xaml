@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 <Page
     x:Class="NovaLink.Lumen.Views.ShellPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -89,6 +89,14 @@
                                 </StackPanel>
                             </Grid>
                         </Button>
+                        <Button x:Name="NavMusic" AutomationProperties.AutomationId="NavMusic" Tag="music" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource NavButton}" Click="Nav_Click">
+                            <Grid Width="64" Height="64" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Path Margin="0,0,0,6" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource NavIcon}" Data="M9 18V5l10-2v13M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 0 1 5 0z" />
+                                    <TextBlock Text="音乐" FontSize="10" FontWeight="SemiBold" LineHeight="12" LineStackingStrategy="BlockLineHeight" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Margin="0" Padding="0" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
                     </StackPanel>
 
                     <StackPanel Grid.Row="2" Spacing="10">
@@ -109,7 +117,7 @@
                                         <Ellipse Width="4" Height="4" Fill="{StaticResource BrushMint}"
                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Grid>
-                                    <TextBlock x:Name="VersionChipText" Text="1.5.1" FontSize="9.5"
+                                    <TextBlock x:Name="VersionChipText" Text="1.5.2" FontSize="9.5"
                                                ToolTipService.ToolTip="正式版 1.5.1"
                                                Foreground="{StaticResource BrushTextTertiary}" />
                                 </StackPanel>
@@ -122,6 +130,26 @@
             <Grid Grid.Column="1">
                 <!-- 内容一直铺到窗口底边并延伸到顶栏后面，顶栏只靠磨砂控件遮罩，不做整条渐变限位。 -->
                 <Frame x:Name="ContentFrame" Margin="30,0,30,0" Background="Transparent" />
+
+    <!-- 切页骨架：导航一开始就铺上去，页面构建完再收起，避免用户站在上一页干等。 -->
+    <Grid x:Name="NavSkeleton" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False"
+          Margin="32,84,32,24" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Height="34" Width="236" CornerRadius="12" HorizontalAlignment="Left"
+                Background="{StaticResource BrushGlassFaint}" Opacity="0.65" />
+        <Border Grid.Row="1" Height="18" Width="420" CornerRadius="6" HorizontalAlignment="Left"
+                Background="{StaticResource BrushGlassFaint}" Opacity="0.4" />
+        <Border Grid.Row="2" Height="112" CornerRadius="24" Margin="0,10,0,0"
+                Background="{StaticResource BrushGlassFaint}" Opacity="0.35" />
+        <Border Grid.Row="3" Height="112" CornerRadius="24"
+                Background="{StaticResource BrushGlassFaint}" Opacity="0.28" />
+    </Grid>
 
                 <!-- 两列布局：搜索框占剩余空间并居中，右侧「游戏状态 / Java / 账号」栈独占一列。
                      之前两者都靠 HorizontalAlignment 定位，游戏运行时状态条变宽会直接压在搜索框上。 -->
@@ -159,7 +187,7 @@
                     </Border>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="9" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Border x:Name="GameStatusChip" Height="40" Padding="12,0" CornerRadius="13"
+                        <Border x:Name="GameStatusChip" Height="40" Padding="12,0" CornerRadius="12"
                                 Background="#1F5EE6B5" BorderBrush="#4D5EE6B5" BorderThickness="1"
                                 Visibility="Collapsed" Tapped="GameStatusChip_Tapped">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -171,7 +199,7 @@
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </Border>
-                        <Button x:Name="GameStopButton" Height="40" Padding="15,0" CornerRadius="13"
+                        <Button x:Name="GameStopButton" Height="40" Padding="15,0" CornerRadius="12"
                                 Background="#26E5484D" BorderBrush="#4DE5484D" BorderThickness="1"
                                 Foreground="{StaticResource BrushDanger}" Visibility="Collapsed" Click="GameStop_Click">
                             <StackPanel Orientation="Horizontal" Spacing="7">
@@ -211,9 +239,10 @@
             </Grid>
         </Grid>
 
-        <!-- 音乐台：悬停放大并展开详细信息；详情区在控制条上方，展开时按钮位置不变。 -->
-        <Border x:Name="MusicDock" Width="352" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="86,0,0,22" Padding="10,8" CornerRadius="15"
+        <!-- 音乐台：收起时是右下角的圆形唱片按钮，悬停/点击展开成液态玻璃胶囊（歌词 + 详细控制）。
+             形状跟随设置里的「更圆的按钮」：胶囊模式=正圆，圆角模式=圆角方形。 -->
+        <Border x:Name="MusicDock" Width="58" Height="58" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="0,0,28,26" Padding="0" CornerRadius="29"
                 Background="{StaticResource BrushSearchGlass}" BorderBrush="{StaticResource BrushGlassRim}"
                 BorderThickness="1" Visibility="Collapsed" RenderTransformOrigin="0.5,1"
                 PointerEntered="MusicDock_PointerEntered" PointerExited="MusicDock_PointerExited"
@@ -222,89 +251,129 @@
                 <ScaleTransform x:Name="MusicDockScale" ScaleX="1" ScaleY="1" />
             </Border.RenderTransform>
             <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Border Grid.RowSpan="2" Height="1" Margin="4,0,4,0" VerticalAlignment="Top" CornerRadius="1"
-                        IsHitTestVisible="False" Background="{StaticResource BrushGlassHighlight}" />
-                <StackPanel x:Name="MusicDetail" Grid.Row="0" Margin="2,0,2,8" Spacing="6"
-                            Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
-                    <StackPanel.RenderTransform>
-                        <TranslateTransform x:Name="MusicDetailShift" Y="8" />
-                    </StackPanel.RenderTransform>
-                    <!-- 进度：可拖动定位（原来只是 ProgressBar，完全不可交互）。 -->
-                    <Slider x:Name="MusicProgress" AutomationProperties.AutomationId="MusicProgress"
-                            AutomationProperties.Name="播放进度" Style="{StaticResource MusicSlider}"
-                            Minimum="0" Maximum="1" Value="0" StepFrequency="0.01"
-                            AutomationProperties.HelpText="拖动调整播放进度"
-                            ValueChanged="MusicProgress_ValueChanged" />
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="MusicTimeText" AutomationProperties.AutomationId="MusicTimeText"
-                                   Text="00:00 / 00:00" FontSize="9.5" VerticalAlignment="Center"
-                                   Foreground="{StaticResource BrushTextSecondary}" />
-                        <TextBlock x:Name="MusicMetaText" Grid.Column="1" AutomationProperties.AutomationId="MusicMetaText"
-                                   Text="暂无曲目" FontSize="9.5" VerticalAlignment="Center"
-                                   HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
-                                   Foreground="{StaticResource BrushTextTertiary}" />
-                    </Grid>
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon Glyph="&#xE767;" FontSize="11" VerticalAlignment="Center"
-                                  Foreground="{StaticResource BrushTextTertiary}" />
-                        <Slider x:Name="MusicVolume" Grid.Column="1" AutomationProperties.AutomationId="MusicVolume"
-                                AutomationProperties.Name="音量" Style="{StaticResource MusicSlider}"
-                                Minimum="0" Maximum="1" Value="1" StepFrequency="0.01"
-                                AutomationProperties.HelpText="拖动调整音量"
-                                ValueChanged="MusicVolume_ValueChanged" />
-                        <TextBlock x:Name="MusicVolumeText" Grid.Column="2" AutomationProperties.AutomationId="MusicVolumeText"
-                                   Text="100%" FontSize="9.5" MinWidth="32" TextAlignment="Right" VerticalAlignment="Center"
-                                   Foreground="{StaticResource BrushTextSecondary}" />
-                    </Grid>
-                </StackPanel>
-                <Grid Grid.Row="1" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="30" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Border Width="30" Height="30" CornerRadius="9" Background="{StaticResource BrushAccentSoft}">
-                        <FontIcon Glyph="&#xE8D6;" FontSize="13" Foreground="{StaticResource BrushMint}" />
+                <!-- 收起态：旋转的唱片封面 -->
+                <Grid x:Name="MusicOrb">
+                    <Border x:Name="MusicCoverRing" CornerRadius="29" Background="{StaticResource BrushAccentSoft}"
+                            BorderBrush="{StaticResource BrushGlassRim}" BorderThickness="1">
+                        <Grid>
+                            <Border x:Name="MusicCoverHost" CornerRadius="23" Background="#FF0B1220">
+                                <Border.RenderTransform>
+                                    <RotateTransform x:Name="MusicCoverTurn" CenterX="28" CenterY="28" />
+                                </Border.RenderTransform>
+                                <Grid>
+                                    <Image x:Name="MusicCoverImage" Stretch="UniformToFill" Opacity="0.92" />
+                                    <FontIcon x:Name="MusicOrbIcon" Glyph="&#xE8D6;" FontSize="19"
+                                              Foreground="{StaticResource BrushMint}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <Ellipse Width="9" Height="9" Fill="#F20A1018" HorizontalAlignment="Center"
+                                             VerticalAlignment="Center" Stroke="#66FFFFFF" StrokeThickness="1" />
+                                </Grid>
+                            </Border>
+                        </Grid>
                     </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
-                        <TextBlock x:Name="MusicTitle" Text="未选择音乐" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="MusicSubtitle" Text="在设置中导入音乐" FontSize="9" Foreground="{StaticResource BrushTextTertiary}" TextTrimming="CharacterEllipsis" />
+                </Grid>
+
+                <!-- 展开态：歌词 + 详细面板 -->
+                <Grid x:Name="MusicPanel" Visibility="Collapsed" Padding="10,8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.RowSpan="3" Height="1" Margin="4,0,4,0" VerticalAlignment="Top" CornerRadius="1"
+                            IsHitTestVisible="False" Background="{StaticResource BrushGlassHighlight}" />
+
+                    <!-- 歌词：两行，跟随播放进度滚动；找不到 .lrc 时给出提示 -->
+                    <StackPanel x:Name="MusicLyricsBox" Grid.Row="0" Margin="2,2,2,10" Spacing="2"
+                                IsHitTestVisible="False">
+                        <TextBlock x:Name="MusicLyricNow" Text="未找到歌词" FontSize="12" FontWeight="SemiBold"
+                                   TextAlignment="Center" TextWrapping="Wrap" MaxLines="2"
+                                   Foreground="{StaticResource BrushText}" />
+                        <TextBlock x:Name="MusicLyricNext" Text="" FontSize="10.5" TextAlignment="Center"
+                                   TextWrapping="Wrap" MaxLines="2" Opacity="0.55"
+                                   Foreground="{StaticResource BrushTextSecondary}" />
                     </StackPanel>
-                    <Button x:Name="MusicModeButton" Grid.Column="2" Width="28" Height="28" Padding="0" CornerRadius="8"
-                            Style="{StaticResource GhostButton}" Click="MusicMode_Click" ToolTipService.ToolTip="播放方式">
-                        <FontIcon x:Name="MusicModeIcon" Glyph="&#xE8EE;" FontSize="12" />
-                    </Button>
-                    <Button Grid.Column="3" Width="28" Height="28" Padding="0" CornerRadius="8"
-                            AutomationProperties.AutomationId="MusicPrevButton"
-                            Style="{StaticResource GhostButton}" Click="MusicPrevious_Click" ToolTipService.ToolTip="上一首">
-                        <FontIcon Glyph="&#xE892;" FontSize="12" />
-                    </Button>
-                    <Button Grid.Column="4" Width="30" Height="30" Padding="0" CornerRadius="9"
-                            AutomationProperties.AutomationId="MusicPlayButton"
-                            Style="{StaticResource AccentButton}" Click="MusicToggle_Click" ToolTipService.ToolTip="播放 / 暂停">
-                        <FontIcon x:Name="MusicPlayIcon" Glyph="&#xE768;" FontSize="12" />
-                    </Button>
-                    <Button Grid.Column="5" Width="28" Height="28" Padding="0" CornerRadius="8"
-                            AutomationProperties.AutomationId="MusicNextButton"
-                            Style="{StaticResource GhostButton}" Click="MusicNext_Click" ToolTipService.ToolTip="下一首">
-                        <FontIcon Glyph="&#xE893;" FontSize="12" />
-                    </Button>
+
+                    <StackPanel x:Name="MusicDetail" Grid.Row="1" Margin="2,0,2,8" Spacing="6"
+                                Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
+                        <StackPanel.RenderTransform>
+                            <TranslateTransform x:Name="MusicDetailShift" Y="8" />
+                        </StackPanel.RenderTransform>
+                        <!-- 进度：可拖动定位（原来只是 ProgressBar，完全不可交互）。 -->
+                        <Slider x:Name="MusicProgress" AutomationProperties.AutomationId="MusicProgress"
+                                AutomationProperties.Name="播放进度" Style="{StaticResource MusicSlider}"
+                                Minimum="0" Maximum="1" Value="0" StepFrequency="0.01"
+                                AutomationProperties.HelpText="拖动调整播放进度"
+                                ValueChanged="MusicProgress_ValueChanged" />
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MusicTimeText" AutomationProperties.AutomationId="MusicTimeText"
+                                       Text="00:00 / 00:00" FontSize="9.5" VerticalAlignment="Center"
+                                       Foreground="{StaticResource BrushTextSecondary}" />
+                            <TextBlock x:Name="MusicMetaText" Grid.Column="1" AutomationProperties.AutomationId="MusicMetaText"
+                                       Text="暂无曲目" FontSize="9.5" VerticalAlignment="Center"
+                                       HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                                       Foreground="{StaticResource BrushTextTertiary}" />
+                        </Grid>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE767;" FontSize="11" VerticalAlignment="Center"
+                                      Foreground="{StaticResource BrushTextTertiary}" />
+                            <Slider x:Name="MusicVolume" Grid.Column="1" AutomationProperties.AutomationId="MusicVolume"
+                                    AutomationProperties.Name="音量" Style="{StaticResource MusicSlider}"
+                                    Minimum="0" Maximum="1" Value="1" StepFrequency="0.01"
+                                    AutomationProperties.HelpText="拖动调整音量"
+                                    ValueChanged="MusicVolume_ValueChanged" />
+                            <TextBlock x:Name="MusicVolumeText" Grid.Column="2" AutomationProperties.AutomationId="MusicVolumeText"
+                                       Text="100%" FontSize="9.5" MinWidth="32" TextAlignment="Right" VerticalAlignment="Center"
+                                       Foreground="{StaticResource BrushTextSecondary}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="30" Height="30" CornerRadius="9" Background="{StaticResource BrushAccentSoft}">
+                            <FontIcon Glyph="&#xE8D6;" FontSize="13" Foreground="{StaticResource BrushMint}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+                            <TextBlock x:Name="MusicTitle" Text="未选择音乐" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="MusicSubtitle" Text="在“音乐”页导入音乐" FontSize="9" Foreground="{StaticResource BrushTextTertiary}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Button x:Name="MusicModeButton" Grid.Column="2" Width="28" Height="28" Padding="0" CornerRadius="8"
+                                Style="{StaticResource GhostButton}" Click="MusicMode_Click" ToolTipService.ToolTip="播放方式">
+                            <FontIcon x:Name="MusicModeIcon" Glyph="&#xE8EE;" FontSize="12" />
+                        </Button>
+                        <Button x:Name="MusicPrevButton" Grid.Column="3" Width="28" Height="28" Padding="0" CornerRadius="8"
+                                AutomationProperties.AutomationId="MusicPrevButton"
+                                Style="{StaticResource GhostButton}" Click="MusicPrevious_Click" ToolTipService.ToolTip="上一首">
+                            <FontIcon Glyph="&#xE892;" FontSize="12" />
+                        </Button>
+                        <Button x:Name="MusicPlayButton" Grid.Column="4" Width="30" Height="30" Padding="0" CornerRadius="9"
+                                AutomationProperties.AutomationId="MusicPlayButton"
+                                Style="{StaticResource AccentButton}" Click="MusicToggle_Click" ToolTipService.ToolTip="播放 / 暂停">
+                            <FontIcon x:Name="MusicPlayIcon" Glyph="&#xE768;" FontSize="12" />
+                        </Button>
+                        <Button x:Name="MusicNextButton" Grid.Column="5" Width="28" Height="28" Padding="0" CornerRadius="8"
+                                AutomationProperties.AutomationId="MusicNextButton"
+                                Style="{StaticResource GhostButton}" Click="MusicNext_Click" ToolTipService.ToolTip="下一首">
+                            <FontIcon Glyph="&#xE893;" FontSize="12" />
+                        </Button>
+                    </Grid>
                 </Grid>
             </Grid>
         </Border>
@@ -356,7 +425,7 @@
 
         <Grid x:Name="RootSwitchLayer" Visibility="Collapsed" Opacity="0" Background="#B804080E"
               IsHitTestVisible="True">
-            <Border x:Name="RootSwitchCard" Width="470" Padding="26,24" CornerRadius="22"
+            <Border x:Name="RootSwitchCard" Width="470" Padding="26,24" CornerRadius="24"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="{StaticResource BrushSearchGlass}" BorderBrush="{StaticResource BrushBorderSubtle}"
                     BorderThickness="1">
@@ -384,7 +453,7 @@
                     </StackPanel>
 
                     <Border Background="{StaticResource BrushFillSubtle}" BorderBrush="{StaticResource BrushBorderSubtle}"
-                            BorderThickness="1" CornerRadius="13" Padding="13,10">
+                            BorderThickness="1" CornerRadius="12" Padding="13,10">
                         <StackPanel Spacing="3">
                             <TextBlock Text=".minecraft" FontSize="9.5" CharacterSpacing="110"
                                        Foreground="{StaticResource BrushTextTertiary}" />

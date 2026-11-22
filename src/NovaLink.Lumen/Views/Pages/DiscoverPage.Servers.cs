@@ -30,6 +30,9 @@ public sealed partial class DiscoverPage
 {
     private const string ServerLogArea = "discover-servers";
 
+    /// <summary>卡片网格的列数，和「寻找模组」保持一致的 3 列。</summary>
+    private const int CatalogColumns = 3;
+
     private bool _serverMode;
     private bool _serverWired;
     private bool _serverLoaded;
@@ -263,7 +266,8 @@ public sealed partial class DiscoverPage
             _catalogStatus.Clear();
             _catalogPinging.Clear();
             _catalogSlots.Clear();
-            CatalogItemsPanel.Clear();
+            CatalogItemsPanel.Children.Clear();
+            DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(CatalogItemsPanel));
             CatalogEmptyPanel.Visibility = Visibility.Collapsed;
         }
 
@@ -293,13 +297,16 @@ public sealed partial class DiscoverPage
             _catalogPage = page;
             _catalogHasMore = result.HasMore;
 
+            var added = 0;
             foreach (var item in result.Items)
             {
                 if (_catalogSlots.ContainsKey(item.Id)) continue;
                 _catalogItems.Add(item);
+                added++;
             }
 
-            RenderCatalog(reset: reset);
+            var fromRow = reset ? 0 : Math.Max(0, (_catalogItems.Count - added) / CatalogColumns);
+            RenderCatalog(animate: true, fromRow: fromRow);
 
             if (_catalogItems.Count == 0)
             {
@@ -339,12 +346,39 @@ public sealed partial class DiscoverPage
         }
     }
 
-    private void RenderCatalog(bool reset)
+    private void RenderCatalog(bool animate, int fromRow)
     {
-        // 以前每页把 3 张卡塞进一行 Grid，再有几百台就创建几百个 Grid；
-        // 改成 UniformGridLayout 后，ItemsRepeater 只创建视口里的卡片。
-        CatalogItemsPanel.UseGrid(380, 206, 14, 14);
-        CatalogItemsPanel.SetItems(_catalogItems, item => BuildCatalogCard((CatalogServer)item), preserveScroll: !reset);
+        var rows = (_catalogItems.Count + CatalogColumns - 1) / CatalogColumns;
+        for (var rowIndex = Math.Max(0, fromRow); rowIndex < rows; rowIndex++)
+        {
+            var row = new Grid { ColumnSpacing = 14, Height = 206 };
+            for (var column = 0; column < CatalogColumns; column++)
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            for (var column = 0; column < CatalogColumns; column++)
+            {
+                var index = rowIndex * CatalogColumns + column;
+                if (index >= _catalogItems.Count) break;
+                var card = BuildCatalogCard(_catalogItems[index]);
+                Grid.SetColumn(card, column);
+                row.Children.Add(card);
+            }
+
+            if (rowIndex < CatalogItemsPanel.Children.Count)
+            {
+                CatalogItemsPanel.Children.RemoveAt(rowIndex);
+                CatalogItemsPanel.Children.Insert(rowIndex, row);
+            }
+            else
+            {
+                CatalogItemsPanel.Children.Add(row);
+            }
+
+            if (!animate) continue;
+            for (var i = 0; i < row.Children.Count; i++)
+                if (row.Children[i] is FrameworkElement element) Motion.RowIn(element, rowIndex * CatalogColumns + i);
+        }
+        GlassPanes.RescanActive();
     }
 
     private Border BuildCatalogCard(CatalogServer item)
@@ -352,9 +386,9 @@ public sealed partial class DiscoverPage
         var card = new Border
         {
             Style = (Style)Application.Current.Resources["GlassCard"],
-            Padding = new Thickness(16, 14, 16, 12),
-            Height = 206
+            Padding = new Thickness(16, 14, 16, 12)
         };
+        GlassPanes.Watch(card);
         Motion.Hover(card, 1.008f, 2f);
 
         var root = new Grid();
@@ -680,6 +714,7 @@ public sealed partial class DiscoverPage
     private void RenderLan()
     {
         LanItemsPanel.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(LanItemsPanel));
         var index = 0;
         foreach (var server in _lanServers)
         {
@@ -701,6 +736,7 @@ public sealed partial class DiscoverPage
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(14, 10, 14, 10)
         };
+        GlassPanes.Watch(row);
         Motion.Hover(row, 1.004f, 1.2f);
 
         var grid = new Grid { ColumnSpacing = 10 };
@@ -761,6 +797,7 @@ public sealed partial class DiscoverPage
     private void RenderBookmarks()
     {
         BookmarksPanel.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(BookmarksPanel));
         var list = BookmarkList;
         BookmarksEmptyText.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -785,6 +822,7 @@ public sealed partial class DiscoverPage
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12, 9, 12, 9)
         };
+        GlassPanes.Watch(row);
         Motion.Hover(row, 1.004f, 1.2f);
 
         var grid = new Grid { ColumnSpacing = 8 };

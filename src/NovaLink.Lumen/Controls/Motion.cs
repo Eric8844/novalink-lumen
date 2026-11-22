@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -122,6 +122,9 @@ public static class Motion
     private sealed class HoverState
     {
         public bool Over { get; set; }
+
+        /// <summary>当前横向滑动位置（导航项专用）。</summary>
+        public double X { get; set; }
     }
 
     public static void Hover(FrameworkElement element, float scale = 1.006f, float lift = 1.6f)
@@ -185,7 +188,8 @@ public static class Motion
             AnimateScale(element, 1f, HoverOutMs);
         };
         element.PointerPressed += (_, _) => AnimateScale(element, ButtonPressScale, PressMs);
-        element.PointerReleased += (_, _) => AnimateScale(element, over ? ButtonHoverScale : 1f, HoverInMs);
+        // 松手用参考站的弹簧曲线 .2,.9,.25,1.22：先轻微过冲再回位，按下去有“弹回来”的手感。
+        element.PointerReleased += (_, _) => AnimateScale(element, over ? ButtonHoverScale : 1f, HoverInMs, spring: true);
         element.PointerCaptureLost += (_, _) =>
         {
             over = false;
@@ -348,7 +352,7 @@ public static class Motion
     /// Keeping our own target and feeding it as the 0% keyframe makes press/release/hover chain
     /// continuously instead of restarting from scratch.
     /// </summary>
-    private static void AnimateScale(FrameworkElement element, float scale, int durationMs)
+    private static void AnimateScale(FrameworkElement element, float scale, int durationMs, bool spring = false)
     {
         var state = ScaleStates.GetOrCreateValue(element);
         var now = Environment.TickCount64;
@@ -366,9 +370,40 @@ public static class Motion
         var visual = ElementCompositionPreview.GetElementVisual(element);
         var anim = visual.Compositor.CreateVector3KeyFrameAnimation();
         anim.InsertKeyFrame(0f, new Vector3(from, from, 1f));
-        anim.InsertKeyFrame(1f, new Vector3(scale, scale, 1f), EaseOut(visual.Compositor));
+        anim.InsertKeyFrame(1f, new Vector3(scale, scale, 1f), spring ? Spring(visual.Compositor) : EaseOut(visual.Compositor));
         anim.Duration = TimeSpan.FromMilliseconds(state.ScaleMs);
         visual.StartAnimation("Scale", anim);
+    }
+
+    /// <summary>
+    /// 选中/切换时的一次性“液态脉冲”：从当前缩放压到 0.965，再用弹簧回到 1。
+    /// 只改合成层，不触发重新布局，所以分类 chip 换选中态时不会跳尺寸。
+    /// </summary>
+    public static void TapPulse(FrameworkElement element, float peak = 0.965f, int durationMs = 300)
+    {
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            Center(element);
+            var now = Environment.TickCount64;
+            var state = ScaleStates.GetOrCreateValue(element);
+            var from = state.ScaleAt(now);
+            state.ScaleFrom = from;
+            state.ScaleTo = 1f;
+            state.ScaleMs = durationMs;
+            state.ScaleStart = now;
+            state.ScaleAnimating = true;
+            var anim = visual.Compositor.CreateVector3KeyFrameAnimation();
+            anim.InsertKeyFrame(0f, new Vector3(from, from, 1f));
+            anim.InsertKeyFrame(0.32f, new Vector3(peak, peak, 1f), EaseOut(visual.Compositor));
+            anim.InsertKeyFrame(1f, Vector3.One, Spring(visual.Compositor));
+            anim.Duration = TimeSpan.FromMilliseconds(durationMs);
+            visual.StartAnimation("Scale", anim);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("motion", "脉冲动画失败：" + ex.Message);
+        }
     }
 
     private static void AnimateRotation(FrameworkElement element, float degrees, float scale, int durationMs)
@@ -392,8 +427,7 @@ public static class Motion
     /// 现在两者都在同一个视觉上，只有一份栅格化结果，按压时不会再多出一圈轮廓。
     /// </summary>
     private static void Lift(FrameworkElement element, double y, int durationMs)
-    {
-        try
+    {        try
         {
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
             var visual = ElementCompositionPreview.GetElementVisual(element);
@@ -414,6 +448,132 @@ public static class Motion
         catch (Exception ex)
         {
             AppLog.Warn("motion", "上浮动画失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 列表行入场：与音乐页列表完全同一套动画（Storyboard + 绝对 KeyTime：第 i 行 40*i ms 开始、
+    /// 40*i+260 ms 结束，CubicEase EaseOut，只有透明度没有位移）。
+    /// 之前这里用的是合成器通道 + 10px 上移，曲线和节奏与音乐页不一致，观感「完全不一样」。
+    /// </summary>
+    public static void RowEnter(FrameworkElement row, int index, int staggerMs = 40, int durationMs = 260)
+    {
+        try
+        {
+            var start = Math.Min(index, 12) * staggerMs;
+            row.Opacity = 0;
+            var story = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+            var fade = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimationUsingKeyFrames();
+            fade.KeyFrames.Add(new Microsoft.UI.Xaml.Media.Animation.EasingDoubleKeyFrame
+            {
+                KeyTime = Microsoft.UI.Xaml.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(start)),
+                Value = 0,
+            });
+            fade.KeyFrames.Add(new Microsoft.UI.Xaml.Media.Animation.EasingDoubleKeyFrame
+            {
+                KeyTime = Microsoft.UI.Xaml.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(start + durationMs)),
+                Value = 1,
+                EasingFunction = new Microsoft.UI.Xaml.Media.Animation.CubicEase
+                {
+                    EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut,
+                },
+            });
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(fade, row);
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(fade, "Opacity");
+            story.Children.Add(fade);
+            story.Begin();
+            // 兜底：万一这行在动画开始前还没进视觉树（虚拟化列表 realize 早于挂载），
+            // 动画不会跑，Opacity=0 就会留下——用一次性定时器在动画本该结束之后把它拉回 1。
+            var guard = row.DispatcherQueue?.CreateTimer();
+            if (guard is not null)
+            {
+                guard.Interval = TimeSpan.FromMilliseconds(start + durationMs + 120);
+                guard.IsRepeating = false;
+                guard.Tick += (_, _) =>
+                {
+                    if (row.Opacity < 1) row.Opacity = 1;
+                };
+                guard.Start();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("motion", "行入场动画失败：" + ex.Message);
+            row.Opacity = 1;
+        }
+    }
+
+    /// <summary>
+    /// 左侧导航项专用：悬停/按下只做横向滑动，完全没有缩放，所以不会出现「果冻」回弹。
+    /// 缩放会给元素换来一份新的栅格化结果，视觉上就是先鼓一下再回弹；横向位移只搬动同一份栅格。
+    /// </summary>
+    public static void SlideHover(FrameworkElement element, double distance = 3)
+    {
+        if (HoverStates.TryGetValue(element, out _)) return;
+        var state = new HoverState();
+        HoverStates.Add(element, state);
+        Center(element);
+        element.PointerEntered += (_, _) =>
+        {
+            state.Over = true;
+            Slide(element, state, distance, HoverInMs);
+        };
+        element.PointerExited += (_, _) =>
+        {
+            state.Over = false;
+            Slide(element, state, 0, HoverOutMs);
+        };
+        element.PointerPressed += (_, _) => Slide(element, state, distance * 0.45, PressMs);
+        element.PointerReleased += (_, _) => Slide(element, state, state.Over ? distance : 0, HoverInMs);
+        element.PointerCaptureLost += (_, _) =>
+        {
+            state.Over = false;
+            Slide(element, state, 0, HoverOutMs);
+        };
+    }
+
+    /// <summary>
+    /// 给一个「已经填好子元素」的面板做逐行入场，观感与音乐页列表一致：
+    /// 0/40/80… ms 交错淡入 + 轻微上移。非虚拟化的列表（首页卡片、论坛主题、发现结果）用它；
+    /// 虚拟化列表在 VirtualizedList.GetElement 里逐行播，不走这里。
+    /// </summary>
+    public static void StaggerIn(Panel panel, int staggerMs = 40, int durationMs = 260)
+    {
+        // 先按胶囊设置把这一批卡片的圆角算好，再播入场，避免「先圆再更圆」。
+        ThemeManager.ApplyCorner(panel);
+        // 已经入过场的元素不再重播：同一批卡片被重新 StaggerIn 一次（改音量、刷新、切回本页）
+        // 以前会整块再闪一遍，观感就像"界面重载了"。
+        var index = 0;
+        foreach (var child in panel.Children)
+        {
+            if (child is not FrameworkElement element) continue;
+            if (Entered.TryGetValue(element, out _)) continue;
+            Entered.Add(element, element);
+            RowEnter(element, index++, staggerMs, durationMs);
+        }
+    }
+
+    /// <summary>记录哪些元素已经播过入场动画（弱引用，元素回收后自动释放）。</summary>
+    private static readonly ConditionalWeakTable<FrameworkElement, FrameworkElement> Entered = new();
+
+    /// <summary>横向滑动：和 Lift 同一条合成器 Translation 通道，只是动 X 不动 Y。</summary>
+    private static void Slide(FrameworkElement element, HoverState state, double x, int durationMs)
+    {
+        try
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var from = state.X;
+            state.X = x;
+            var anim = visual.Compositor.CreateVector3KeyFrameAnimation();
+            anim.InsertKeyFrame(0f, new Vector3((float)from, 0f, 0f));
+            anim.InsertKeyFrame(1f, new Vector3((float)x, 0f, 0f), EaseOut(visual.Compositor));
+            anim.Duration = TimeSpan.FromMilliseconds(Math.Max(1, durationMs));
+            visual.StartAnimation("Translation", anim);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("motion", "滑动动画失败：" + ex.Message);
         }
     }
 
@@ -445,4 +605,8 @@ public static class Motion
 
     private static CompositionEasingFunction EaseOut(Compositor compositor)
         => compositor.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1f), new Vector2(0.36f, 1f));
+
+    /// <summary>Lens 的弹簧曲线 cubic-bezier(.2,.9,.25,1.22)。</summary>
+    private static CompositionEasingFunction Spring(Compositor compositor)
+        => compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0.9f), new Vector2(0.25f, 1.22f));
 }

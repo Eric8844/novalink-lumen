@@ -21,6 +21,7 @@ public sealed partial class SettingsPage
     {
         _syncExperimental = true;
         ExperimentalPluginsSwitch.IsOn = LumenRuntime.Settings.Settings.ExperimentalPlugins;
+        MemorySaverSwitch.IsOn = LumenRuntime.Settings.Settings.MemorySaver;
         _syncExperimental = false;
 
         // 实验性功能关闭时「插件」分类整体不出现（分类按钮与面板都不给入口）。
@@ -42,8 +43,23 @@ public sealed partial class SettingsPage
         UpdateExperimentalStateText();
     }
 
-    private async void ExperimentalRestart_Click(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 省内存模式。画质挡位与侧车常驻策略都在启动链里判定一次，所以这里只写设置 + 提示重启，
+    /// 不改当前进程已经建好的背景纹理与 sidecar。
+    /// </summary>
+    private void MemorySaver_Toggled(object sender, RoutedEventArgs e)
     {
+        if (_syncExperimental || !_ready) return;
+
+        var enabled = MemorySaverSwitch.IsOn;
+        LumenRuntime.Settings.Settings.MemorySaver = enabled;
+        LumenRuntime.Settings.Save();
+        AppLog.Info("ui", "省内存模式已" + (enabled ? "开启" : "关闭") + "，重启启动器后生效。");
+
+        ExperimentalRestartBanner.Visibility = Visibility.Visible;
+    }
+
+    private async void ExperimentalRestart_Click(object sender, RoutedEventArgs e)    {
         try
         {
             // 不强制安全模式：插件本来就默认关闭，用户主动重启只为了让新开关生效。

@@ -88,8 +88,9 @@ public sealed class GlassModal
             Height = 34,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(17),
-            Background = new SolidColorBrush(ThemeManager.ControlFill),
-            BorderThickness = new Thickness(0),
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+            BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder),
+            BorderThickness = new Thickness(1),
             Foreground = new SolidColorBrush(ThemeManager.TextSecondary),
             VerticalAlignment = VerticalAlignment.Top
         };
@@ -149,9 +150,9 @@ public sealed class GlassModal
             Height = 42,
             Padding = new Thickness(20, 0, 20, 0),
             CornerRadius = new CornerRadius(13),
-            Background = new SolidColorBrush(ThemeManager.ControlFill),
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
             Foreground = new SolidColorBrush(ThemeManager.Text),
-            BorderBrush = new SolidColorBrush(ThemeManager.ControlBorder),
+            BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder),
             BorderThickness = new Thickness(1)
         };
         _secondary.Click += async (_, _) =>
@@ -273,8 +274,33 @@ public sealed class GlassModal
         _close.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>液态玻璃底：优先用主题里的 Acrylic 画刷（BrushGlassLiquid），取不到时退回卡片底色。</summary>
-    public static Brush GlassLiquidBrush() => ThemeManager.Brush("BrushGlassLiquid", ThemeManager.CardSurface);
+    /// <summary>
+    /// 弹窗的液态玻璃底。WinUI 3 桌面的 in-app Acrylic 在本机不可用（回退色接近不透明），
+    /// 而且弹窗不在玻璃 shader 的 pane 列表里、拿不到背景模糊；如果透得太狠，
+    /// 底下的卡片文字会和弹窗正文叠在一起。这里用「接近不透明的深蓝/冷白渐变 +
+    /// 原生 1px 光学边 + 顶部柔光」，保留玻璃的冷色和边缘，同时保证正文可读。
+    /// </summary>
+    public static Brush GlassLiquidBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(1, 1)
+        };
+        if (ThemeManager.IsLight)
+        {
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xFB, 0xF7, 0xFA, 0xFF), Offset = 0 });
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xF6, 0xEC, 0xF3, 0xFB), Offset = 0.6 });
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xEE, 0xE2, 0xEC, 0xF8), Offset = 1 });
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xFA, 0x0D, 0x17, 0x26), Offset = 0 });
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xF4, 0x0A, 0x12, 0x1E), Offset = 0.6 });
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xEC, 0x07, 0x0D, 0x17), Offset = 1 });
+        }
+        return brush;
+    }
 
     /// <summary>
     /// 液态玻璃顶部的一层柔光：从顶端往下淡出的竖向渐变，跟容器同圆角、不参与命中测试。

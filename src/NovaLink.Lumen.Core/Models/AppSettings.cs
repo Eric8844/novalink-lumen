@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace NovaLink.Lumen.Core.Models;
@@ -30,7 +30,8 @@ public sealed class AppSettings
     public double BackgroundOffsetY { get; set; }
     public bool BackgroundVideoSound { get; set; }
     public double BackgroundDim { get; set; } = 0.42;
-    public List<string> MusicTracks { get; set; } = [];
+    /// <summary>卡片材质：solid=纯黑 / acrylic=亚克力 / frosted=磨砂 / clear=通透。</summary>
+        public List<string> MusicTracks { get; set; } = [];
     public string MusicMode { get; set; } = "list";
     public double MusicVolume { get; set; } = 0.65;
     public bool MusicAutoplay { get; set; } = true;
@@ -43,7 +44,17 @@ public sealed class AppSettings
     /// <summary>上次退出时是否正在播放；为 false 时下次启动只恢复位置、不自动播放。</summary>
     public bool MusicLastWasPlaying { get; set; }
     public string GlassQuality { get; set; } = "auto";
+    /// <summary>
+    /// 省内存模式：音乐侧车不常驻（离开音乐页就回收）、背景场景纹理减半、
+    /// 图标缓存收紧到 64 张、切页后主动回收一次内存。牺牲一点流畅度换峰值内存。
+    /// </summary>
+    public bool MemorySaver { get; set; }
     public bool GlassMotion { get; set; } = true;
+    /// <summary>设置里打开的调试浮层：帧率、CPU 占用、内存与慢操作。</summary>
+    public bool ShowDebugOverlay { get; set; }
+
+    /// <summary>按钮形状：false = 圆角矩形（默认），true = 胶囊（圆角取高的一半）。</summary>
+    public bool PillButtons { get; set; }
     public bool AutoUpdate { get; set; } = true;
     public bool KeepLauncherOpen { get; set; } = true;
     public List<AccountRecord> Accounts { get; set; } = [];

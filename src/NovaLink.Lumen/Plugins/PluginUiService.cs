@@ -131,6 +131,7 @@ public sealed class PluginUiService : IPluginUi
                 CornerRadius = new CornerRadius(18),
                 Padding = new Thickness(18, 16, 18, 16)
             };
+        NovaLink.Lumen.Controls.GlassPanes.Watch(card);
 
             if (HostStyle("GlassCard") is { } style)
             {

@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -33,6 +33,14 @@ namespace NovaLink.Lumen.Views;
 public sealed partial class ShellPage : Page
 {
     private string _active = "home";
+    private string? _pendingNavTag;
+    private DateTime _pendingNavAt;
+    // 正在交给 Frame 的页面类型。导航在途时 Frame.CurrentSourcePageType 还是旧值，
+    // 用它做去重会把「刚点的新目标」误判成「已经是这个页面」而整段跳过。
+    private Type? _navigatingTo;
+    /// <summary>已经显示出来的页面类型：Frame 用 SuppressNavigationTransitionInfo 导航后 CurrentSourcePageType 会是 null。</summary>
+    private Type? _activeType;
+    private FrameworkElement? _currentPage;
     private readonly List<Button> _pluginNavButtons = new();
     private readonly List<(string Title, string Message, string Level)> _pluginNotices = new();
     private int _toastToken;
@@ -61,12 +69,29 @@ public sealed partial class ShellPage : Page
     {
         InitializeComponent();
         Current = this;
+        // 关掉 Frame 自己的导航日志：App 没有「后退」功能，但 Frame 默认会把每一页塞进
+        // BackStack 并保留页面实例，来回切页时旧页面就一直被这个日志钉住（实测每次切页 +5MB，
+        // 切十次涨到 380MB）。关掉之后离开的页面才能真正被回收。
+        ContentFrame.IsNavigationStackEnabled = false;
+        // 页面缓存只留当前页：离开的页面尽快释放视觉树、图片和计时器。
+        ResourceReclaimer.ConfigureFrame(ContentFrame);
         _music = new BackgroundMusicService(DispatcherQueue);
         _music.Changed += (_, _) => UpdateMusicDock();
+        // 音乐台四个按钮也是玻璃胶囊，补上与卡片一致的悬停/按压手感。
+        foreach (var musicButton in new[] { MusicModeButton, MusicPrevButton, MusicPlayButton, MusicNextButton })
+            Motion.SlideHover(musicButton, 1.0);
         ContentFrame.Navigated += ContentFrame_Navigated;
 
         AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(Shell_PointerMoved), true);
+        AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(Shell_PointerPressed), true);
         AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(Shell_PointerExited), true);
+        AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            IdleMemoryTrim.NoteActivity();
+            Aurora.NoteInteraction();
+        }), true);
+        AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => Aurora.NoteInteraction()), true);
+        AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => IdleMemoryTrim.NoteActivity()), true);
         Loaded += OnLoaded;
         Unloaded += (_, _) =>
         {
@@ -85,6 +110,7 @@ public sealed partial class ShellPage : Page
             catch { }
             PluginUiService.Instance.DetachShell(this);
             LumenPluginHost.Notice -= OnPluginNotice;
+            IdleMemoryTrim.Stop();
             _music.Dispose();
         };
         SizeChanged += (_, _) => { UpdateTopBar(); LayoutCustomBackground(); };
@@ -114,7 +140,7 @@ public sealed partial class ShellPage : Page
         catch { }
     }
 
-    private Button[] BuiltInNavButtons => new[] { NavHome, NavVersions, NavDiscover, NavForum, NavLibrary, NavSettings };
+    private Button[] BuiltInNavButtons => new[] { NavHome, NavVersions, NavDiscover, NavForum, NavLibrary, NavMusic, NavSettings };
 
     private IEnumerable<Button> NavButtons
     {
@@ -130,11 +156,15 @@ public sealed partial class ShellPage : Page
 
     private void AttachNavButton(Button button)
     {
-        Motion.Hover(button, 1.035f, 1f);
+        // 导航项只做横向滑动（无缩放、无回弹）。之前 1.035 的悬停放大就是用户说的「果冻效果」。
+        Motion.SlideHover(button, 3);
         button.PointerEntered += (_, _) =>
         {
             if ((button.Tag as string) == _active) return;
-            button.Background = (Brush)Application.Current.Resources["BrushNavHover"];
+            // 未选中项悬停时给一枚和卡片同材质的玻璃底，离开由 UpdateNav() 还原。
+            button.Background = (Brush)Application.Current.Resources["BrushGlass"];
+            button.BorderBrush = (Brush)Application.Current.Resources["BrushGlassRim"];
+            button.BorderThickness = new Thickness(1);
             var strong = (Brush)Application.Current.Resources["BrushText"];
             button.Foreground = strong;
             ApplyNavIconBrush(button, strong);
@@ -256,6 +286,9 @@ public sealed partial class ShellPage : Page
         Aurora.ApplyTheme(light);
         ContentFrame.RequestedTheme = light ? ElementTheme.Light : ElementTheme.Dark;
         BackdropTint.Fill = Solid(light ? Color.FromArgb(0x0C, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0x04, 0x0A, 0x12));
+        // 首页的 hero 卡自带一套「原画 + scrim + 文字」取色，需要跟着主题换（换页重建时会自己套用）。
+        if (ContentFrame.Content is NovaLink.Lumen.Views.Pages.HomePage home)
+            home.ApplyTheme(light);
         NavRail.Background = Solid(light ? Color.FromArgb(0xC4, 0xF5, 0xF8, 0xFC) : Color.FromArgb(0x38, 0x06, 0x0B, 0x13));
         NavRail.BorderBrush = Solid(light ? Color.FromArgb(0x16, 0x00, 0x00, 0x00) : Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
         LiquidSlide.Refresh(NavRailGrid);
@@ -293,27 +326,67 @@ public sealed partial class ShellPage : Page
     private void ContentFrame_Navigated(object sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         if (e.Content is not FrameworkElement page) return;
-        if (page.IsLoaded)
+        var previous = _currentPage;
+        _currentPage = page;
+        // 新页面已经进入 Frame，旧页面不再可见：立刻断开图片引用并清空它的内容树。
+        // Frame.CacheSize=0 且禁用返回栈，所以这里不会让“返回”拿到一个被清空的页面。
+        if (previous is not null && !ReferenceEquals(previous, page))
         {
-            GlassPanes.Track(page);
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                Motion.AttachButtons(page);
-                Motion.EnterPage(page);
-            });
+            // 旧页面回收里那次 GC 会按住 UI 线程几十毫秒，等淡入动画起来之后再收。
+            var stale = previous;
+            DeferAfterFade(() => ResourceReclaimer.ReclaimPage(stale));
         }
-        else
+        if (page.IsLoaded) AttachPageAfterFade(page);
+        else page.Loaded += (_, _) => AttachPageAfterFade(page);
+    }
+
+    /// <summary>
+    /// 把导航之后的重活（玻璃重扫、动效挂载、旧页面回收）推迟到 340ms 淡入结束之后。
+    /// 这些都要遍历视觉树，和淡入挤在同一帧里就是 100-190ms 的卡顿。
+    /// </summary>
+    private void DeferAfterFade(Action work)
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(340);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
         {
-            page.Loaded += (_, _) =>
-            {
-                GlassPanes.Track(page);
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    Motion.AttachButtons(page);
-                    Motion.EnterPage(page);
-                });
-            };
-        }
+            try { work(); }
+            catch (Exception ex) { NovaLink.Lumen.Services.AppLog.Warn("ui", "延后任务失败：" + ex.Message); }
+        };
+        timer.Start();
+    }
+
+    private void AttachPageAfterFade(FrameworkElement page)
+    {
+        // 玻璃登记必须立刻做：它是这一页的视觉主体，延后会有一段时间“没有玻璃”。
+        var start = PerfTrace.Begin();
+        GlassPanes.Track(page);
+        PerfTrace.End("导航-玻璃卡登记", start);
+        // 再补一次：首帧前那次用的是 Frame.Content（可能还是旧页），这里在页面 Loaded 之后一定拿到新页。
+        ThemeManager.ApplyButtonShape(page);
+        ThemeManager.ApplyCardMaterial(page);
+        DeferAfterFade(() =>
+        {
+            if (!ReferenceEquals(_currentPage, page)) return;
+            AttachPageMotion(page);
+        });
+    }
+
+    /// <summary>
+    /// 导航后的动效挂载。AttachButtons 要遍历整棵视觉树、EnterPage 要给大量元素建动画，
+    /// 两者分开计时，卡顿日志里才能看出是哪一半贵。
+    /// </summary>
+    private void AttachPageMotion(FrameworkElement page)
+    {
+        var start = PerfTrace.Begin();
+        Motion.AttachButtons(page);
+        PerfTrace.End("导航-AttachButtons", start);
+        // 按钮形状（圆角矩形 / 胶囊）要等布局有高度之后才能按“高的一半”算，所以放在导航之后。
+        ThemeManager.ApplyButtonShape(page);
+        start = PerfTrace.Begin();
+        // 页面入场动画和内容自身的首帧动画会叠加成"弹两下"，先关掉这一层，只保留 ContentFrame 的淡入。
+        PerfTrace.End("导航-EnterPage", start);
     }
 
     private void Root_DragOver(object sender, DragEventArgs e)
@@ -337,14 +410,33 @@ public sealed partial class ShellPage : Page
         if (ContentFrame.Content is Pages.VersionsPage page) page.Reload();
     }
 
+    private DependencyObject? _lastPointerSource;
+
+    private void Shell_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        // 浅色互动背景：点击处产生一圈涟漪
+        if (Aurora is null) return;
+        var p = e.GetCurrentPoint(this).Position;
+        Aurora.Pulse(p.X, p.Y);
+    }
+
     private void Shell_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        IdleMemoryTrim.NoteActivity();
+        var start = PerfTrace.Begin();
         var point = e.GetCurrentPoint(Aurora).Position;
         Aurora.SetPointer(point.X, point.Y);
 
         // 按压/悬停缩放兜底：页面里运行时新建的按钮（列表行、卡片按钮）不一定走过
         // AttachButtons 的视觉树遍历，这里在指针扫过时补挂一次（幂等，不会重复订阅）。
-        EnsureButtonMotion(e.OriginalSource as DependencyObject);
+        // 指针还在同一个元素里移动时不重复向上找：GetParent 走的是 COM，每次划动扫 16 层
+        // 会在滚动/快速移动时占掉 UI 线程。
+        if (!ReferenceEquals(e.OriginalSource, _lastPointerSource))
+        {
+            _lastPointerSource = e.OriginalSource as DependencyObject;
+            EnsureButtonMotion(_lastPointerSource);
+        }
+        PerfTrace.End("交互-指针移动(含按钮补挂)", start, 3.0);
     }
 
     /// <summary>沿视觉树向上找最近的按钮并挂上统一的缩放动效（已挂过会直接忽略）。</summary>
@@ -364,6 +456,7 @@ public sealed partial class ShellPage : Page
 
     private void Shell_PointerExited(object sender, PointerRoutedEventArgs e)
     {
+        _lastPointerSource = null;
         Aurora.ClearPointer();
     }
 
@@ -383,6 +476,10 @@ public sealed partial class ShellPage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // 缓存上限只在启动时设一次：运行时改 CacheSize 会清空缓存并把内容置空。
+        ContentFrame.CacheSize = 3;
+            // 调试（魔鬼测试用）：把每一次点击写进日志（只在 --perf-hud 下生效）。
+            AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(OnUiProbePointerReleased), true);
         LumenRuntime.Accounts.AccountsChanged += (_, _) => DispatcherQueue.TryEnqueue(RefreshAccount);
         LumenRuntime.Settings.Changed += (_, _) => DispatcherQueue.TryEnqueue(RefreshAccount);
         ProgressCenter.Changed += () => DispatcherQueue.TryEnqueue(RefreshProgressDock);
@@ -397,7 +494,12 @@ public sealed partial class ShellPage : Page
         _musicPulseTimer ??= DispatcherQueue.CreateTimer();
         _musicPulseTimer.Interval = TimeSpan.FromMilliseconds(50);
         _musicPulseTimer.IsRepeating = true;
-        _musicPulseTimer.Tick += (_, _) => Aurora.SetMusicSpectrum(_music.GetSpectrum());
+        _musicPulseTimer.Tick += (_, _) =>
+        {
+            var start = PerfTrace.Begin();
+            Aurora.SetMusicSpectrum(_music.GetSpectrum());
+            PerfTrace.End("定时-音乐频谱(50ms)", start, 3.0);
+        };
         _musicPulseTimer.Start();
 
         // 音乐台详情区的进度刷新：450ms 一次即可，比频谱的 50ms 定时器轻得多。
@@ -409,6 +511,16 @@ public sealed partial class ShellPage : Page
             _musicProgressTimer.Tick += (_, _) => RefreshMusicProgress();
         }
         _musicProgressTimer.Start();
+        IdleMemoryTrim.Start(DispatcherQueue, MainWindow.Current);
+        // 设置里打开过「显示调试信息」就接管 HUD 初始状态（命令行 --perf-hud 由 MainWindow 处理）。
+        if (LumenRuntime.Settings.Settings.ShowDebugOverlay) MainWindow.Current?.SetDebugOverlay(true);
+    }
+
+    /// <summary>只刷新音乐相关的状态（导入/清空/移除曲目后调用）。</summary>
+    public void RefreshMusicTracks()
+    {
+        ConfigureMusic(false);
+        UpdateMusicDock();
     }
 
     public void ApplyBackgroundAndMusic()
@@ -502,6 +614,9 @@ public sealed partial class ShellPage : Page
             });
         };
         _backgroundVideoPlayer = player;
+        // 视频也按「铺满但不变形」显示：XAML 里已设 UniformToFill，
+        // 这里再显式写一次，避免某些 MediaPlayer 版本或重建 Payer 后把 Stretch 丢掉而出现黑边。
+        CustomBackgroundVideo.Stretch = Stretch.UniformToFill;
         CustomBackgroundVideo.SetMediaPlayer(player);
         return player;
     }
@@ -512,7 +627,9 @@ public sealed partial class ShellPage : Page
         CustomBackgroundVeil.Fill = new SolidColorBrush(light
             ? Windows.UI.Color.FromArgb(255, 246, 249, 252)
             : Windows.UI.Color.FromArgb(255, 5, 10, 18));
-        CustomBackgroundVeil.Opacity = Math.Clamp(0.38 + dim * 0.55, 0.38, 0.82);
+        CustomBackgroundVeil.Opacity = light
+            ? Math.Clamp(0.32 + dim * 0.40, 0.32, 0.78)
+            : Math.Clamp(0.52 + dim * 0.34, 0.52, 0.88);
         CustomBackgroundVeil.Visibility = Visibility.Visible;
     }
 
@@ -520,14 +637,20 @@ public sealed partial class ShellPage : Page
     {
         var s = LumenRuntime.Settings.Settings;
         var scale = Math.Clamp(s.BackgroundScale <= 0 ? 1 : s.BackgroundScale, 1, 2.6);
+        // 铺满但不改比例：Stretch=UniformToFill 已经保证「盖住窗口」，
+        // 真正会露出底色的是平移量 —— 所以按当前缩放算出可平移上限，
+        // 超出就把偏移夹住，宁可少移动一点也不留黑边。
+        var maxOffset = (scale - 1) / (2 * 0.42);
+        var ox = Math.Clamp(s.BackgroundOffsetX, -maxOffset, maxOffset);
+        var oy = Math.Clamp(s.BackgroundOffsetY, -maxOffset, maxOffset);
         foreach (var transform in new[] { CustomImageTransform, CustomVideoTransform })
         {
             transform.CenterX = ActualWidth / 2;
             transform.CenterY = ActualHeight / 2;
             transform.ScaleX = scale;
             transform.ScaleY = scale;
-            transform.TranslateX = s.BackgroundOffsetX * ActualWidth * 0.42;
-            transform.TranslateY = s.BackgroundOffsetY * ActualHeight * 0.42;
+            transform.TranslateX = ox * ActualWidth * 0.42;
+            transform.TranslateY = oy * ActualHeight * 0.42;
         }
     }
 
@@ -535,7 +658,13 @@ public sealed partial class ShellPage : Page
     {
         var s = LumenRuntime.Settings.Settings;
         _music.Configure(s.MusicTracks, s.MusicMode, s.MusicVolume);
-        if (_music.HasTracks)
+        // 上次在放的是在线曲目（有 last-played.json）就以它为准，哪怕本地也有曲库。
+        var lastRemote = LumenRuntime.Music.LastPlayedOrNull();
+        if (lastRemote is not null && LumenRuntime.Music.Get(lastRemote.Provider) is not null)
+        {
+            RestoreRemoteTrack(s.MusicAutoplay);
+        }
+        else if (_music.HasTracks)
         {
             var restore = s.MusicRememberPosition && s.MusicLastIndex >= 0 && s.MusicLastIndex < _music.TrackCount;
             var index = restore ? s.MusicLastIndex : 0;
@@ -545,7 +674,64 @@ public sealed partial class ShellPage : Page
             AppLog.Info("music", "恢复上次播放：曲目 " + index + "，位置 " + (int)startAt.TotalSeconds + " 秒，自动播放 " + play);
             _music.PlayIndex(index, play, startAt);
         }
+        else
+        {
+            // 没有本地曲库时，看看上次是不是在播在线曲目：缓存优先，没网也能放。
+            RestoreRemoteTrack(s.MusicAutoplay);
+        }
         UpdateMusicDock();
+    }
+
+    /// <summary>上次是在线曲目的话，这次启动把它放回音乐台（缓存优先，没网也能听）。</summary>
+    private void RestoreRemoteTrack(bool autoplay)
+    {
+        try
+        {
+            var last = LumenRuntime.Music?.LoadLastPlayed();
+            if (last is null) return;
+            var provider = LumenRuntime.Music?.Get(last.Provider);
+            if (provider is null) return;
+            var startAt = TimeSpan.FromSeconds(Math.Max(0, last.PositionSeconds));
+            var play = autoplay && LumenRuntime.Settings.Settings.MusicAutoplay;
+            _ = RestoreRemoteTrackAsync(provider, last, play, startAt);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("music", "恢复上次在线曲目失败：" + ex.Message);
+        }
+    }
+
+    private async Task RestoreRemoteTrackAsync(NovaLink.Lumen.Services.Music.IMusicProvider provider, NovaLink.Lumen.Services.Music.MusicService.LastPlayedTrack last, bool play, TimeSpan startAt)
+    {
+        try
+        {
+            string? url = null;
+            var cached = false;
+            if (NovaLink.Lumen.Services.Music.MusicCache.TryGet(provider.Key, last.Id, out var local))
+            {
+                url = local;
+                cached = true;
+            }
+            else
+            {
+                var track = new NovaLink.Lumen.Services.Music.MusicTrack(provider.Key, last.Id, last.Title, last.Artist, string.Empty, last.CoverUrl);
+                url = await provider.ResolveStreamUrlAsync(track);
+            }
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                AppLog.Info("music", "上次的在线曲目这次没拿到直链（可能断网/受限），跳过恢复");
+                return;
+            }
+            _music.PlayRemote(url, last.Title + " - " + last.Artist, startAt);
+            if (!play) _music.Pause();
+            SetRemoteTrackMeta(last.CoverUrl, null, provider.Key);
+            UpdateMusicDock();
+            AppLog.Info("music", "恢复上次在线曲目：" + last.Title + "（" + (cached ? "本地缓存" : "在线") + "，位置 " + (int)startAt.TotalSeconds + " 秒，自动播放 " + play + "）");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("music", "恢复上次在线曲目失败：" + ex.Message);
+        }
     }
 
     /// <summary>把当前曲目、进度与「是否在播」写回设置，下次启动接着上次听。</summary>
@@ -558,6 +744,15 @@ public sealed partial class ShellPage : Page
         try
         {
             var settings = LumenRuntime.Settings.Settings;
+            // 在线曲目也用同一份文件记住，下次启动可恢复。
+            if (_music.IsRemote)
+            {
+                var prev = LumenRuntime.Music?.LoadLastPlayed();
+                if (prev is not null)
+                {
+                    LumenRuntime.Music!.SaveLastPlayed(prev with { PositionSeconds = Math.Max(0, _music.Position.TotalSeconds) });
+                }
+            }
             if (!settings.MusicRememberPosition) return;
             var index = _music.TrackIndex;
             settings.MusicLastIndex = index;
@@ -604,7 +799,258 @@ public sealed partial class ShellPage : Page
             _ => ""
         };
         ToolTipService.SetToolTip(MusicModeButton, "播放方式：" + BackgroundMusicService.ModeLabel(_music.Mode));
+        // 切回本地曲目时把在线封面/歌词撤掉，否则会一直挂着上一首在线歌的信息。
+        if (_music.CurrentPath is not { } currentPath ||
+            !currentPath.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            _remoteCoverUrl = null;
+            _lyricsFromRemote = false;
+        }
+        UpdateMusicCover();
+        EnsureMusicLyrics();
+        UpdateMusicCoverSpin();
         RefreshMusicProgress();
+    }
+
+    // ---- 收起态的唱片：封面 + 旋转 + 歌词 ----
+
+    private string? _musicCoverPath;
+    private Storyboard? _musicCoverSpin;
+    private string? _musicLyricPath;
+    private readonly List<(TimeSpan At, string Text)> _lyricLines = [];
+    private int _lyricShownIndex = -2;
+    // 在线曲目没有本地文件：封面从 URL 取、歌词由平台接口给，不能再去读同名 .lrc。
+    private string? _remoteCoverUrl;
+
+    /// <summary>当前正在播的在线曲目属于哪个平台（本地曲目为 null）；音质按钮靠它取档位。</summary>
+    private bool _lyricsFromRemote;
+
+    /// <summary>
+    /// 在线播放时由「音乐」页把远程封面与歌词交给音乐台。
+    /// 本地曲目走原来的文件名 + 同名 .lrc 逻辑，两条路互不覆盖。
+    /// </summary>
+    public void SetRemoteTrackMeta(string? coverUrl, IReadOnlyList<(TimeSpan At, string Text)>? lyrics, string? providerKey = null)
+    {
+        _remoteCoverUrl = string.IsNullOrWhiteSpace(coverUrl) ? null : coverUrl;
+        _ = providerKey; // 音质改为固定 320k，不再按平台记录
+        _lyricsFromRemote = lyrics is { Count: > 0 };
+        _lyricLines.Clear();
+        if (_lyricsFromRemote)
+        {
+            _lyricLines.AddRange(lyrics!);
+            _lyricLines.Sort((a, b) => a.At.CompareTo(b.At));
+        }
+        _musicCoverPath = null;
+        _musicLyricPath = null;
+        _lyricShownIndex = -2;
+        UpdateMusicCover();
+        UpdateMusicLyrics();
+    }
+
+    /// <summary>
+    /// 封面从音频文件里取：WinRT 的缩略图会读 ID3/APE 的封面帧，
+    /// 比自己解析标签省事，也不会因为某个格式没封面就崩。
+    /// </summary>
+    private async void UpdateMusicCover()
+    {
+        var path = _music.CurrentPath;
+        if (string.Equals(path, _musicCoverPath, StringComparison.OrdinalIgnoreCase)) return;
+        _musicCoverPath = path;
+        MusicCoverImage.Source = null;
+        MusicOrbIcon.Visibility = Visibility.Visible;
+        if (path is null) return;
+
+        // 在线曲目：直接用平台给的封面地址，取不到就保持音符图标。
+        if (_remoteCoverUrl is { Length: > 0 } remote &&
+            path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(remote));
+                MusicCoverImage.Source = bitmap;
+                MusicOrbIcon.Visibility = Visibility.Collapsed;
+            }
+            catch
+            {
+                // 封面地址失效就不显示，不影响播放。
+            }
+            return;
+        }
+
+        try
+        {
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            var thumb = await file.GetThumbnailAsync(Windows.Storage.FileProperties.ThumbnailMode.MusicView, 192);
+            if (thumb is null) return;
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bitmap.SetSourceAsync(thumb);
+            // 异步回来时可能已经切歌了，别把上一首的封面贴到新歌上。
+            if (!string.Equals(_music.CurrentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            MusicCoverImage.Source = bitmap;
+            MusicOrbIcon.Visibility = Visibility.Collapsed;
+        }
+        catch
+        {
+            // 没有封面/格式不支持时保持音符图标。
+        }
+    }
+
+    /// <summary>播放时封面慢慢转，暂停时停下。</summary>
+    private void UpdateMusicCoverSpin()
+    {
+        var spinning = _music.HasTracks && _music.IsPlaying;
+        if (spinning && _musicCoverSpin is null)
+        {
+            var spin = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
+            var turn = new DoubleAnimation
+            {
+                From = 0,
+                To = 360,
+                Duration = new Duration(TimeSpan.FromSeconds(14)),
+                EnableDependentAnimation = true,
+            };
+            Storyboard.SetTarget(turn, MusicCoverTurn);
+            Storyboard.SetTargetProperty(turn, "Angle");
+            spin.Children.Add(turn);
+            _musicCoverSpin = spin;
+            spin.Begin();
+        }
+        else if (!spinning && _musicCoverSpin is not null)
+        {
+            _musicCoverSpin.Stop();
+            _musicCoverSpin = null;
+        }
+    }
+
+    /// <summary>歌词按同名 .lrc 读取；没有就明确显示「未找到歌词」，而不是留一片空白。</summary>
+    private void EnsureMusicLyrics()
+    {
+        // 在线曲目的歌词由平台接口提供，别拿 URL 去改名找 .lrc。
+        if (_lyricsFromRemote)
+        {
+            UpdateMusicLyrics();
+            return;
+        }
+        var path = _music.CurrentPath;
+        if (string.Equals(path, _musicLyricPath, StringComparison.OrdinalIgnoreCase))
+        {
+            UpdateMusicLyrics();
+            return;
+        }
+        _musicLyricPath = path;
+        _lyricLines.Clear();
+        _lyricShownIndex = -2;
+        MusicLyricNow.Text = "未找到歌词";
+        MusicLyricNext.Text = string.Empty;
+        if (path is null) return;
+
+        try
+        {
+            var lrc = System.IO.Path.ChangeExtension(path, ".lrc");
+            if (!System.IO.File.Exists(lrc)) return;
+            foreach (var raw in System.IO.File.ReadAllLines(lrc))
+            {
+                var line = raw.Trim();
+                if (line.Length < 6 || line[0] != '[') continue;
+                var close = line.IndexOf(']');
+                if (close <= 1) continue;
+                var stamp = line[1..close];
+                var text = line[(close + 1)..].Trim();
+                if (text.Length == 0) continue;
+                var parts = stamp.Split(':');
+                if (parts.Length != 2) continue;
+                if (!int.TryParse(parts[0], out var minutes)) continue;
+                if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var seconds)) continue;
+                _lyricLines.Add((TimeSpan.FromSeconds(minutes * 60 + seconds), text));
+            }
+            _lyricLines.Sort((a, b) => a.At.CompareTo(b.At));
+        }
+        catch
+        {
+            _lyricLines.Clear();
+        }
+        UpdateMusicLyrics();
+    }
+
+    private void UpdateMusicLyrics()
+    {
+        if (_lyricLines.Count == 0)
+        {
+            MusicLyricNow.Text = _music.HasTracks ? "未找到歌词" : "暂无播放";
+            MusicLyricNext.Text = string.Empty;
+            return;
+        }
+
+        var position = _music.Position;
+        var index = -1;
+        for (var i = 0; i < _lyricLines.Count; i++)
+        {
+            if (_lyricLines[i].At > position) break;
+            index = i;
+        }
+        if (index == _lyricShownIndex) return;
+        _lyricShownIndex = index;
+        MusicLyricNow.Text = index >= 0 ? _lyricLines[index].Text : "…";
+        MusicLyricNext.Text = index + 1 < _lyricLines.Count ? _lyricLines[index + 1].Text : string.Empty;
+    }
+
+    /// <summary>
+    /// 收起/展开的同时改尺寸：58px 的圆形唱片 ⇄ 352px 的胶囊面板。
+    /// 圆角分两套——「更圆的按钮」开着时是正圆/大圆角，关着时是圆角方形，跟工具条按钮一致。
+    /// </summary>
+    private static Microsoft.UI.Xaml.Media.Animation.EasingFunctionBase MusicEaseSoftOut() =>
+        new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = EasingMode.EaseOut };
+
+    private static Microsoft.UI.Xaml.Media.Animation.EasingFunctionBase MusicEaseSoftInOut() =>
+        new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = EasingMode.EaseInOut };
+
+    private void AnimateMusicDockSize(bool open)
+    {
+        var pill = ThemeManager.PillButtons;
+        var collapsedRadius = pill ? 29.0 : 16.0;
+        var expandedRadius = pill ? 26.0 : 15.0;
+
+        var fromWidth = MusicDock.ActualWidth > 1 ? MusicDock.ActualWidth : 58;
+        var fromHeight = MusicDock.ActualHeight > 1 ? MusicDock.ActualHeight : 58;
+
+        if (open)
+        {
+            MusicDock.CornerRadius = new CornerRadius(expandedRadius);
+            MusicPanel.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var targetHeight = Math.Max(120, MusicPanel.DesiredSize.Height);
+            var story = new Storyboard();
+            AddMusicDetailAnimation(story, MusicDock, "Width", fromWidth, 352, 200, 0, MusicEaseOut());
+            AddMusicDetailAnimation(story, MusicDock, "Height", fromHeight, targetHeight, 200, 0, MusicEaseOut());
+            story.Completed += (_, _) =>
+            {
+                if (!_musicDetailOpen) return;
+                story.Stop();
+                MusicDock.Width = 352;
+                MusicDock.Height = double.NaN;
+            };
+            story.Begin();
+            return;
+        }
+
+        var currentWidth = MusicDock.ActualWidth > 1 ? MusicDock.ActualWidth : fromWidth;
+        var currentHeight = MusicDock.ActualHeight > 1 ? MusicDock.ActualHeight : fromHeight;
+        MusicDock.Width = currentWidth;
+        MusicDock.Height = currentHeight;
+        var closing = new Storyboard();
+        AddMusicDetailAnimation(closing, MusicDock, "Width", currentWidth, 58, 180, 0, MusicEaseInOut());
+        AddMusicDetailAnimation(closing, MusicDock, "Height", currentHeight, 58, 180, 0, MusicEaseInOut());
+        closing.Completed += (_, _) =>
+        {
+            if (_musicDetailOpen) return;
+            closing.Stop();
+            MusicDock.Width = 58;
+            MusicDock.Height = 58;
+            MusicDock.CornerRadius = new CornerRadius(collapsedRadius);
+            MusicPanel.Visibility = Visibility.Collapsed;
+            MusicOrb.Visibility = Visibility.Visible;
+        };
+        closing.Begin();
     }
 
     private void MusicToggle_Click(object sender, RoutedEventArgs e)
@@ -633,6 +1079,7 @@ public sealed partial class ShellPage : Page
         LumenRuntime.Settings.Save(notify: false);
         UpdateMusicDock();
     }
+
 
     // ---- 音乐台：悬停放大 + 详情区（进度、时间、第几首、播放方式、音量）----
 
@@ -689,6 +1136,9 @@ public sealed partial class ShellPage : Page
         {
             // 详情区必须可点击：之前这里一直是 IsHitTestVisible=False，进度条与音量都点不动。
             MusicDetail.IsHitTestVisible = true;
+            MusicOrb.Visibility = Visibility.Collapsed;
+            MusicPanel.Visibility = Visibility.Visible;
+            EnsureMusicLyrics();
             RefreshMusicProgress();
         }
         else
@@ -697,6 +1147,7 @@ public sealed partial class ShellPage : Page
             PersistMusicVolume();
         }
 
+        AnimateMusicDockSize(open);
         AnimateMusicDetail(open);
         AnimateMusicDockScale(open ? 1.05 : 1, open ? 180 : 150);
     }
@@ -788,6 +1239,12 @@ public sealed partial class ShellPage : Page
         MusicDetail.Height = double.NaN;
         MusicDetail.Opacity = 0;
         MusicDetailShift.Y = 8;
+        // 回到收起态：只留右下角那颗唱片。
+        MusicDock.Width = 58;
+        MusicDock.Height = 58;
+        MusicDock.CornerRadius = new CornerRadius(ThemeManager.PillButtons ? 29 : 16);
+        MusicPanel.Visibility = Visibility.Collapsed;
+        MusicOrb.Visibility = Visibility.Visible;
     }
 
     private void AnimateMusicDockScale(double to, int durationMs)
@@ -966,36 +1423,82 @@ public sealed partial class ShellPage : Page
     private void Nav_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button button && button.Tag is string tag)
+        {
+            Motion.TapPulse(button, 0.97f, 240);
             Navigate(tag);
+        }
     }
 
     public void Navigate(string tag, bool force = false)
     {
+        var previousActive = _active;
+        var leavingMusic = _active == "music" && tag != "music";
         _active = tag;
+        if (leavingMusic) CooldownMusicSidecar();
 
         // 插件页面全部复用 PluginPageHost，靠导航参数区分是哪一个插件。
         var isPlugin = tag.StartsWith("plugin:", StringComparison.Ordinal);
+        // 连点导航：同一个目标在 800ms 内只执行一次（WebView2 与玻璃重扫来不及收尾时会被叠爆）。
+        if (!force && !isPlugin && tag == _pendingNavTag && (DateTime.UtcNow - _pendingNavAt).TotalMilliseconds < 800) return;
+        _pendingNavTag = tag;
+        _pendingNavAt = DateTime.UtcNow;
         var type = isPlugin ? typeof(PluginPageHost) : tag switch
         {
             "versions" => typeof(VersionsPage),
             "discover" => typeof(DiscoverPage),
             "forum" => typeof(ForumPage),
             "library" => typeof(LibraryPage),
+            "music" => typeof(MusicPage),
             "settings" => typeof(SettingsPage),
             _ => typeof(HomePage)
         };
         // 两个插件页面之间切换时页面类型相同，不能走上面的去重判断，必须强制导航。
-        if (force || isPlugin || ContentFrame.CurrentSourcePageType != type)
+        // 正在导航时以「目标类型」为准：Frame.CurrentSourcePageType 此时仍是上一页，
+        // 拿它去重会把用户刚点的新目标误判成"已经在这一页"，于是停在没加载完的旧界面上。
+        var shownType = _navigatingTo ?? ContentFrame.CurrentSourcePageType ?? _activeType;
+        // 点的就是当前这一页（而且已经显示出来了）：直接返回。
+        // 以前这里会继续走到底下的 Bump 动画，看起来像"点已选中项又把页面刷了一次"。
+        if (!force && !isPlugin && tag == previousActive && shownType == type && !_navAnimating) return;
+        if (force || isPlugin || shownType != type)
         {
-            // 背景与页面用同一条时间线一起淡入，避免只有底层先出现。
-            Backdrop.Opacity = 0.15;
-            ContentFrame.Opacity = 0.15;
+            // 动画期间又点了一次：只记下最后一个目标，中间那些页面根本不构建。
+            if (_navAnimating)
+            {
+                // 目标就是当前页（同类型）就不排队：否则动画结束会再导航一次，界面会闪两次。
+                if (tag == _active && shownType == type)
+                {
+                    UpdateNav();
+                    return;
+                }
+                _queuedTag = tag;
+                UpdateNav(); // 侧栏高亮立刻跟手，页面等动画结束再换
+                return;
+            }
+            _navAnimating = true;
+            _navigatingTo = type;
+            _activeType = type;
+            ContentFrame.Opacity = 1; // 内容始终可见：淡入只做骨架淡出，避免动画失败时整页空白
+            var navigateStart = PerfTrace.Begin();
             ContentFrame.Navigate(type, isPlugin ? tag : null, new Microsoft.UI.Xaml.Media.Animation.SuppressNavigationTransitionInfo());
+            PerfTrace.End("导航-Frame.Navigate(" + tag + ")", navigateStart);
+            // 按钮圆角必须在第一帧之前就写好：这一步以前放在"淡入结束后"的延后任务里，
+            // 于是新页面会先按样式里的方角渲染一帧，再被改成圆角 —— 也就是用户看到的"先方后圆"。
+            if (ContentFrame.Content is FrameworkElement freshPage) { ThemeManager.ApplyButtonShape(freshPage); ThemeManager.ApplyCardMaterial(freshPage); }
             BeginStageFade();
+            // 兜底：600ms 后强制恢复（动画回调丢失时不至于整页空白）。
+            var hardStop = DispatcherQueue.CreateTimer();
+            hardStop.Interval = TimeSpan.FromMilliseconds(600);
+            hardStop.IsRepeating = false;
+            hardStop.Tick += (_, _) => RestoreStage();
+            hardStop.Start();
+            GlassPanes.Suspend();
+            // 骨架层会先铺一次占位条、再被内容顶掉，观感上是"弹两下"，所以不再显示（保留方法备用）。
         }
+        var updateStart = PerfTrace.Begin();
         UpdateNav();
         var activeButton = NavButtons.FirstOrDefault(button => (button.Tag as string) == _active);
         if (activeButton is not null) Motion.Bump(activeButton, 1.045f);
+        PerfTrace.End("导航-UpdateNav", updateStart);
     }
 
     /// <summary>Versions → Discover, landing directly on the Mojang vanilla catalogue.</summary>
@@ -1111,19 +1614,30 @@ public sealed partial class ShellPage : Page
 
     private Microsoft.UI.Xaml.Media.Animation.Storyboard? _navFade;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _navGuard;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _sidecarCooldown;
 
     private void BeginStageFade()
     {
         _navFade?.Stop();
         var fade = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
         _navFade = fade;
-        AddFade(fade, Backdrop, 300);
-        AddFade(fade, ContentFrame, 300);
+        AddFade(fade, ContentFrame, 320);
+        // 除了淡入，再让内容轻轻上浮 12px：纯 opacity 的切换在 165Hz 以上会显得「硬切」，
+        // 加一点位移后眼睛更容易把它读成一次「翻页」。走合成器通道，不进 UI 线程。
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(ContentFrame, true);
+        var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(ContentFrame);
+        var move = visual.Compositor.CreateVector3KeyFrameAnimation();
+        move.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, 12f, 0f));
+        move.InsertKeyFrame(1f, System.Numerics.Vector3.Zero,
+            visual.Compositor.CreateCubicBezierEasingFunction(
+                new System.Numerics.Vector2(0.22f, 1f), new System.Numerics.Vector2(0.36f, 1f)));
+        move.Duration = TimeSpan.FromMilliseconds(320);
+        visual.StartAnimation("Translation", move);
         fade.Completed += (_, _) => RestoreStage();
         fade.Begin();
         _navGuard?.Stop();
         _navGuard ??= DispatcherQueue.CreateTimer();
-        _navGuard.Interval = TimeSpan.FromMilliseconds(700);
+        _navGuard.Interval = TimeSpan.FromMilliseconds(350);
         _navGuard.IsRepeating = false;
         _navGuard.Tick += (_, _) => RestoreStage();
         _navGuard.Start();
@@ -1139,6 +1653,67 @@ public sealed partial class ShellPage : Page
         }
         Backdrop.Opacity = 1;
         ContentFrame.Opacity = 1;
+        GlassPanes.Resume();
+        HideNavSkeleton();
+        _navAnimating = false;
+        _navigatingTo = null;
+        var queued = _queuedTag;
+        _queuedTag = null;
+        // 只认「最后一次点击」：动画期间连点 A→B→C，这里只会切到 C，A、B 根本不构建。
+        if (queued is not null && !string.Equals(queued, TagOfType(ContentFrame.CurrentSourcePageType), StringComparison.Ordinal))
+            Navigate(queued, true);
+        else TrimMemoryAfterNavigate();
+    }
+
+    private static string? TagOfType(Type? type) => type?.Name switch
+    {
+        nameof(VersionsPage) => "versions",
+        nameof(DiscoverPage) => "discover",
+        nameof(ForumPage) => "forum",
+        nameof(LibraryPage) => "library",
+        nameof(MusicPage) => "music",
+        nameof(SettingsPage) => "settings",
+        nameof(HomePage) => "home",
+        _ => null
+    };
+
+    /// <summary>
+    /// 省内存模式：切页稳定后回收一次。旧页面的视觉树与解码过的位图此时已经没人引用，
+    /// 不回收的话 GC 要等到下次分配压力才会真正释放，任务管理器的峰值就一直停在旧页的高度。
+    /// 用后台 GC（blocking:false）避免在 UI 线程上停顿；非省内存模式直接返回，不参与稳态性能。
+    /// </summary>
+    /// <summary>
+    /// 省内存模式：离开音乐页 90 秒后把 QQ sidecar 收掉（常驻空载约 76 MB）。
+    /// 期间又回到音乐页就取消；真正需要时会由 QqMusicBridge 重新拉起（token 在文件里，不用重扫）。
+    /// </summary>
+    private void CooldownMusicSidecar()
+    {
+        if (!NovaLink.Lumen.LumenRuntime.Settings.Settings.MemorySaver) return;
+        _sidecarCooldown ??= DispatcherQueue.CreateTimer();
+        _sidecarCooldown.Stop();
+        _sidecarCooldown.Interval = TimeSpan.FromSeconds(90);
+        _sidecarCooldown.IsRepeating = false;
+        _sidecarCooldown.Tick += (_, _) =>
+        {
+            if (_active == "music") return;
+            NovaLink.Lumen.Services.AppLog.Info("music", "省内存模式：离开音乐页已 90 秒，回收 QQ sidecar");
+            _ = Task.Run(() => NovaLink.Lumen.Services.NodeSidecar.ShutdownAll());
+        };
+        _sidecarCooldown.Start();
+    }
+
+    private void TrimMemoryAfterNavigate()
+    {        if (!NovaLink.Lumen.LumenRuntime.Settings.Settings.MemorySaver) return;
+        try
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: false);
+        }
+        catch (Exception ex)
+        {
+            NovaLink.Lumen.Services.AppLog.Warn("ui", "切页后回收失败：" + ex.Message);
+        }
     }
 
     private static void AddFade(Microsoft.UI.Xaml.Media.Animation.Storyboard storyboard, Microsoft.UI.Xaml.UIElement target, int milliseconds)
@@ -1228,13 +1803,6 @@ public sealed partial class ShellPage : Page
             }
         };
         flyout.Items.Add(ms);
-        var nl = new MenuFlyoutItem { Text = "NovaLink 登录", Icon = new FontIcon { Glyph = "\uE8D7" } };
-        nl.Click += async (_, _) =>
-        {
-            var account = await Views.Dialogs.NovalinkLoginDialog.ShowAsync(XamlRoot);
-            if (account is not null) RefreshAccount();
-        };
-        flyout.Items.Add(nl);
         var ls = new MenuFlyoutItem { Text = "LittleSkin 登录", Icon = new FontIcon { Glyph = "" } };
         ls.Click += async (_, _) =>
         {
@@ -1242,13 +1810,6 @@ public sealed partial class ShellPage : Page
             if (account is not null) RefreshAccount();
         };
         flyout.Items.Add(ls);
-        var selected = LumenRuntime.Accounts.Selected;
-        if (selected is { Type: "novalink", Microsoft: not null })
-        {
-            var unbind = new MenuFlyoutItem { Text = "解绑 Microsoft", Icon = new FontIcon { Glyph = "\uE711" } };
-            unbind.Click += async (_, _) => await UnbindAsync(selected);
-            flyout.Items.Add(unbind);
-        }
         flyout.Items.Add(new MenuFlyoutSeparator());
         var manage = new MenuFlyoutItem { Text = "管理账户", Icon = new FontIcon { Glyph = "\uE713" } };
         manage.Click += (_, _) => Navigate("settings");
@@ -1282,19 +1843,6 @@ public sealed partial class ShellPage : Page
         catch (Exception ex)
         {
             await ShowAsync("创建失败", ex.Message);
-        }
-    }
-
-    private async Task UnbindAsync(AccountRecord account)
-    {
-        try
-        {
-            await LumenRuntime.Accounts.UnbindMicrosoftAsync(account);
-            RefreshAccount();
-        }
-        catch (Exception ex)
-        {
-            await ShowAsync("解绑失败", ex.Message);
         }
     }
 
@@ -1542,5 +2090,80 @@ public sealed partial class ShellPage : Page
         var more = Math.Max(0, aggregate.Count - 1);
         ProgressDockMore.Visibility = more > 0 ? Visibility.Visible : Visibility.Collapsed;
         ProgressDockMoreText.Text = "+" + more;
+
+
     }
-}
+
+        // 调试（魔鬼测试用）：把界面上每一次点击都写进日志，方便还原操作序列。
+        private void OnUiProbePointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+        {
+            try
+            {
+                if (!NovaLink.Lumen.Startup.StartupOptions.Current.PerfHud) return;
+                var source = e.OriginalSource as DependencyObject;
+                var fe = source as FrameworkElement;
+                var type = source?.GetType().Name ?? "?";
+                var name = fe?.Name ?? "";
+                string? text = null;
+                if (fe is ContentControl cc) text = cc.Content?.ToString();
+                else if (fe is TextBlock tb) text = tb.Text;
+                if (string.IsNullOrWhiteSpace(text) && fe is Panel pl && pl.Children.Count > 0 && pl.Children[0] is TextBlock pt) text = pt.Text;
+                if (text is not null && text.Length > 24) text = text.Substring(0, 24) + "…";
+                var page = ContentFrame?.Content?.GetType().Name ?? "-";
+                AppLog.Info("ui", "点击 " + type + (name.Length > 0 ? " #" + name : "") + (string.IsNullOrWhiteSpace(text) ? "" : " 「" + text!.Trim() + "」") + " @ " + page);
+            }
+            catch { }
+        }
+
+    /// <summary>导航一开始就铺骨架：先给"有内容"的观感，真正的页面在后面构建。</summary>
+    private void ShowNavSkeleton()
+    {
+        NavSkeleton.Visibility = Visibility.Visible;
+        NavSkeleton.Opacity = 1;
+    }
+
+    private void HideNavSkeleton()
+    {
+        NavSkeleton.Visibility = Visibility.Collapsed;
+        NavSkeleton.Opacity = 0;
+    }
+    private bool _navAnimating;
+    private string? _queuedTag;
+
+    /// <summary>先淡出旧页（140ms），换页，再淡入新页（320ms）。动画中途再点，只排队最后一个目标。</summary>
+    private async void RunFadeOutThenNavigate(string tag, Type type, bool isPlugin)
+    {
+        try
+        {
+            await FadeAsync(ContentFrame, ContentFrame.Opacity, 0.0, 140);
+            var navigateStart = PerfTrace.Begin();
+            ContentFrame.Navigate(type, isPlugin ? tag : null, new Microsoft.UI.Xaml.Media.Animation.SuppressNavigationTransitionInfo());
+            PerfTrace.End("导航-Frame.Navigate(" + tag + ")", navigateStart);
+            ContentFrame.Opacity = 0.0;
+            BeginStageFade();
+        }
+        catch (Exception ex)
+        {
+            NovaLink.Lumen.Services.AppLog.Warn("ui", "切页失败：" + ex.Message);
+            RestoreStage();
+        }
+    }
+
+    private Task FadeAsync(UIElement element, double from, double to, int milliseconds)
+    {
+        var done = new TaskCompletionSource<object?>();
+        var fade = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        var animation = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
+        {
+            From = from,
+            To = to,
+            Duration = new Duration(TimeSpan.FromMilliseconds(milliseconds)),
+            EnableDependentAnimation = true
+        };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(animation, element);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(animation, "Opacity");
+        fade.Children.Add(animation);
+        fade.Completed += (_, _) => done.TrySetResult(null);
+        fade.Begin();
+        return done.Task;
+    }}

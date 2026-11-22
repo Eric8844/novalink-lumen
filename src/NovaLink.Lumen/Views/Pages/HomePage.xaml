@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 <Page
     x:Class="NovaLink.Lumen.Views.Pages.HomePage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -8,8 +8,8 @@
     SizeChanged="HomePage_SizeChanged">
 
     <Page.Resources>
-        <!-- 主视觉卡固定压在深色照片遮罩上，两种主题下都必须保持浅色文字，
-             所以这里是本页唯一有意不跟随主题的取色，集中命名、别处一律用主题资源。 -->
+        <!-- 主视觉卡的取色与遮罩：深色主题是「暗照 + 白字」，浅色主题下由代码换成
+             「原画 + 白雾 + 深字」，两套数值都集中在这里，别处一律用主题资源。 -->
         <SolidColorBrush x:Key="HeroText" Color="#FFF3F7FE" />
         <SolidColorBrush x:Key="HeroTextSoft" Color="#FFD8E4F5" />
         <SolidColorBrush x:Key="HeroTextMuted" Color="#FFC8D6E8" />
@@ -18,6 +18,17 @@
         <SolidColorBrush x:Key="HeroPillBorder" Color="#38FFFFFF" />
         <SolidColorBrush x:Key="HeroQuoteFill" Color="#59070D17" />
         <SolidColorBrush x:Key="HeroQuoteBorder" Color="#24FFFFFF" />
+        <LinearGradientBrush x:Key="HeroScrimH" StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="#F20A101B" Offset="0" />
+            <GradientStop Color="#D90A101B" Offset="0.42" />
+            <GradientStop Color="#550A101B" Offset="0.78" />
+            <GradientStop Color="#220A101B" Offset="1" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="HeroScrimV" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#66000000" Offset="0" />
+            <GradientStop Color="#26000000" Offset="0.42" />
+            <GradientStop Color="#A6050A12" Offset="1" />
+        </LinearGradientBrush>
     </Page.Resources>
 
     <!-- 顶部留白放在滚动内容里，滚动时正文才能真正穿过顶栏。 -->
@@ -64,30 +75,21 @@
                     <ColumnDefinition Width="1*" />
                 </Grid.ColumnDefinitions>
 
-                <Border CornerRadius="28" BorderBrush="{StaticResource BrushGlassRim}" BorderThickness="1" Height="376">
+                <Border CornerRadius="24" BorderBrush="{StaticResource BrushGlassRim}" BorderThickness="1" Height="376">
                     <Grid>
-                        <Border x:Name="HeroArt" CornerRadius="27">
+                        <Border x:Name="HeroArt" CornerRadius="23">
                             <Border.Background>
                                 <ImageBrush ImageSource="ms-appx:///Assets/Images/hero-wilderness.jpg" Stretch="UniformToFill" />
                             </Border.Background>
                         </Border>
-                        <Border CornerRadius="27">
+                        <Border x:Name="HeroScrimHorizontal" CornerRadius="23">
                             <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                    <GradientStop Color="#F20A101B" Offset="0" />
-                                    <GradientStop Color="#D90A101B" Offset="0.42" />
-                                    <GradientStop Color="#550A101B" Offset="0.78" />
-                                    <GradientStop Color="#220A101B" Offset="1" />
-                                </LinearGradientBrush>
+                                <StaticResource ResourceKey="HeroScrimH" />
                             </Border.Background>
                         </Border>
-                        <Border CornerRadius="27">
+                        <Border x:Name="HeroScrimVertical" CornerRadius="23">
                             <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#66000000" Offset="0" />
-                                    <GradientStop Color="#26000000" Offset="0.42" />
-                                    <GradientStop Color="#A6050A12" Offset="1" />
-                                </LinearGradientBrush>
+                                <StaticResource ResourceKey="HeroScrimV" />
                             </Border.Background>
                         </Border>
 
@@ -100,11 +102,11 @@
 
                             <StackPanel Orientation="Horizontal" Spacing="7">
                                 <Border Style="{StaticResource Pill}" Padding="10,4" Background="{StaticResource HeroPillFill}" BorderBrush="{StaticResource HeroPillBorder}">
-                                    <TextBlock Text="LATEST RELEASE" FontSize="9" FontWeight="SemiBold"
+                                    <TextBlock Text="最新正式版" FontSize="9" FontWeight="SemiBold"
                                                CharacterSpacing="120" Foreground="{StaticResource HeroTextSoft}" />
                                 </Border>
                                 <Border Style="{StaticResource Pill}" Padding="10,4" Background="{StaticResource HeroPillFill}" BorderBrush="{StaticResource HeroPillBorder}">
-                                    <TextBlock Text="JAVA EDITION" FontSize="9" FontWeight="SemiBold"
+                                    <TextBlock Text="Java 版" FontSize="9" FontWeight="SemiBold"
                                                CharacterSpacing="120" Foreground="{StaticResource HeroTextSoft}" />
                                 </Border>
                                 <Border Style="{StaticResource Pill}" Padding="10,4" Background="{StaticResource BrushSelected}" BorderBrush="{StaticResource BrushNavSelectedBorder}">
@@ -136,7 +138,7 @@
                                             Margin="0,0,0,6">
                                     <TextBlock x:Name="HeroKernel" Text="尚未安装版本" FontSize="15" FontWeight="SemiBold"
                                                Foreground="{StaticResource HeroText}" HorizontalAlignment="Left" />
-                                    <TextBlock x:Name="HeroState" Text="INSTANCE READY" Style="{StaticResource TextEyebrow}"
+                                    <TextBlock x:Name="HeroState" Text="实例就绪" Style="{StaticResource TextEyebrow}"
                                                Foreground="{StaticResource HeroTextFaint}" HorizontalAlignment="Left" />
                                 </StackPanel>
 
@@ -196,7 +198,7 @@
                                 <Border x:Name="HeroQuote" HorizontalAlignment="Right" VerticalAlignment="Center" CornerRadius="16"
                                         Background="{StaticResource HeroQuoteFill}" BorderBrush="{StaticResource HeroQuoteBorder}" BorderThickness="1" Padding="13,11">
                                     <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <Border Width="34" Height="34" CornerRadius="11" Background="{StaticResource BrushAccentSoft}">
+                                        <Border Width="34" Height="34" CornerRadius="12" Background="{StaticResource BrushAccentSoft}">
                                             <Viewbox Width="18" Height="18">
                                                 <Path Data="M12 2 L22 8 L22 18 L12 24 L2 18 L2 8 Z" Fill="{StaticResource BrushAccent}" />
                                             </Viewbox>
@@ -260,11 +262,11 @@
                             <StackPanel Spacing="8" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" Spacing="12">
                                     <Grid Width="44" Height="44">
-                                        <Border CornerRadius="13" Background="{StaticResource BrushAccentSoft}">
+                                        <Border CornerRadius="12" Background="{StaticResource BrushAccentSoft}">
                                             <TextBlock x:Name="AccountInitialHome" Text="N" FontSize="17" FontWeight="SemiBold"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
-                                        <Border CornerRadius="13">
+                                        <Border CornerRadius="12">
                                             <Image x:Name="HomeAvatar" Stretch="UniformToFill" ImageFailed="HomeAvatar_ImageFailed" />
                                         </Border>
                                     </Grid>
@@ -331,7 +333,7 @@
                             <Grid>
                                 <StackPanel Spacing="3">
                                     <TextBlock Text="Lumen 快讯" Style="{StaticResource TextSectionTitle}" />
-                                    <TextBlock Text="FROM MINECRAFT" Style="{StaticResource TextEyebrow}" />
+                                    <TextBlock Text="来自 Minecraft 官网" Style="{StaticResource TextEyebrow}" />
                                 </StackPanel>
                                 <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Click="RefreshNews_Click">
                                     <FontIcon Glyph="&#xE72C;" FontSize="12" />

@@ -70,16 +70,19 @@ public static class LaunchDialog
                     ProgressCenter.Update(taskId, "准备启动", null, state.Message);
                     break;
                 case GamePhase.Starting:
-                    lastPercent = Math.Max(lastPercent, 76);
-                    ProgressCenter.Update(taskId, "启动进程", 76, state.Message);
+                    // 这里原来写死 76，而阶段表里「构建参数」是 80、「启动进程」是 92，
+                    // 于是每次切到 Starting 都会把进度从 92 拉回 76——这就是进度条来回跳的来源之一。
+                    lastPercent = Math.Max(lastPercent, 92);
+                    ProgressCenter.Update(taskId, "启动进程", lastPercent, state.Message);
                     break;
                 case GamePhase.Running:
-                    // Keep the task active for the whole session so the dock, status chip and
-                    // stop button remain reachable after the Java process starts. 进入游戏即 100%。
-                    lastPercent = 100;
-                    ProgressCenter.Update(taskId, "实例运行中", 100,
-                        "实例运行中 · PID " + state.Pid + " · 可随时停止");
+                    // 进程起来不等于启动完成：先显示「等待游戏窗口」，窗口真的出现（MainWindowReady）
+                    // 才算启动完毕，然后收起进度浮层。崩溃仍然由下面的 Crashed 分支弹原因。
+                    lastPercent = Math.Max(lastPercent, 85);
+                    ProgressCenter.Update(taskId, "等待游戏窗口", lastPercent,
+                        "游戏进程已启动，等待游戏窗口出现…");
                     ProgressCenter.BindStop(taskId, LumenRuntime.Launch.Kill);
+                    _ = WaitWindowThenFinishAsync(taskId, state.Pid);
                     break;
                 case GamePhase.Exited:
                     // 实例关闭后不再把「运行中/已完成」留在进度列表里，日志先写进 logs/progress 历史。
@@ -94,8 +97,45 @@ public static class LaunchDialog
             }
         }
 
-        void ShowCrashOnUi(GameState state)
+        // 等「游戏窗口出现」再收尾：PCL 也是以窗口出现作为启动完毕，
+        // 这样进度条不会在游戏还在加载模组时就显示 100%。
+        async Task WaitWindowThenFinishAsync(string taskId, int pid)
         {
+            try
+            {
+                for (var i = 0; i < 900; i++)
+                {
+                    if (LumenRuntime.Launch.MainWindowReady) break;
+                    if (LumenRuntime.Launch.State.Phase is GamePhase.Exited or GamePhase.Crashed) return;
+                    await Task.Delay(200);
+                }
+                ProgressCenter.Update(taskId, "启动完毕", 100,
+                    "启动完毕 · PID " + pid + " · 游戏运行中，崩溃时会自动提示");
+                ProgressCenter.Finish(taskId, "启动完毕", remove: false);
+                CloseOverlaySoon();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("launch", "启动收尾失败：" + ex.Message);
+            }
+        }
+
+        // 启动成功后再停留一小会儿让用户看到「启动完毕」，然后收起进度显示。
+        // 进度弹窗是常驻浮层，若不收起会一直盖在游戏窗口上。
+        async void CloseOverlaySoon()
+        {
+            try
+            {
+                await Task.Delay(900);
+                ProgressCenter.CloseOverlay();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("launch", "收起进度显示失败：" + ex.Message);
+            }
+        }
+
+        void ShowCrashOnUi(GameState state)        {
             if (uiQueue is null || uiQueue.HasThreadAccess)
             {
                 _ = ShowCrashAsync(state);

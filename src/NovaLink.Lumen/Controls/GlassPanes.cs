@@ -16,6 +16,14 @@ namespace NovaLink.Lumen.Controls;
 /// </summary>
 public static class GlassPanes
 {
+    /// <summary>
+    /// 整屏一块连续玻璃：液态玻璃是页面的底层主材质，卡片只承载内容，不再各自出一块透镜。
+    /// 关掉这一项就回到「按卡片逐块出透镜」的旧行为。
+    /// </summary>
+    private const bool FullSurfaceSheet = false;
+
+    // 卡片自己已经带亚克力材质（Theme.xaml → BrushGlassAcrylic），背景层不再为卡片铺第二层透镜。
+    private const bool CardPanesEnabled = true;
     /// <summary>透镜上限：共享一次模糊之后每块玻璃的边际成本很小，同屏 28 块仍然只算一张模糊。</summary>
     private const int MaxPanes = 28;
 
@@ -28,8 +36,35 @@ public static class GlassPanes
     private static readonly ConditionalWeakTable<FrameworkElement, Tracker> Trackers = new();
     private static Tracker? _active;
 
+    /// <summary>手写创建的玻璃卡在 Loaded 时登记（虚拟化列表另走 ElementPrepared）。目前是空实现：
+    /// 登记时机与 BuildPanes 的坐标系还在调整，先保证页面渲染稳定。</summary>
+    public static T Watch<T>(T element) where T : FrameworkElement => element;
+
+    public static void NotePrepared(UIElement element) { }
+
+    public static void NoteClearing(UIElement element) { }
+
+    public static void Forget(FrameworkElement page) { }
+
+    public static void RescanActive() { }
+    // 彻底关掉 Win2D 逐卡透镜：卡片改用 Windows 系统自带的 Acrylic 模糊（Theme.xaml 的 BrushCardAcrylic）。
+    // 系统模糊由合成器对整窗做一次，卡片再各自取用，不再需要背景层按卡片矩形重画一遍。
+    private const bool LensEnabled = false;
+    private static volatile bool _suspended;
+
+    /// <summary>几何缓存代次：换页或挂起时 +1，让旧的卡片矩形立刻作废。</summary>
+    internal static int Epoch;
+
+    /// <summary>切页淡入期间暂停出图，避免导航时做整树扫描（每次 20–30 ms）。</summary>
+        public static void Suspend()
+        {
+            _suspended = true;
+            Epoch++; // 换页/挂起时旧几何立即作废
+        }
+
+        public static void Resume() => _suspended = false;
     public static void Track(FrameworkElement page)
-    {
+        {
         if (Trackers.TryGetValue(page, out _)) return;
         var tracker = new Tracker(page);
         Trackers.Add(page, tracker);
@@ -52,6 +87,10 @@ public static class GlassPanes
     {
         private readonly FrameworkElement _page;
         private readonly List<Border> _cards = new();
+        // 显式标记 Tag="glass" 的按钮：工具条上的 刷新/导入/安装 这类控件也要液态玻璃。
+        // 单独一条通道而不是塞进 _cards，是因为按钮不是 Border，圆角来源也不同；
+        // 只有主动标记的按钮才进来，否则库页每行 4 个按钮会瞬间吃满 28 块名额。
+        private readonly List<Button> _overlays = new();
         // 会随悬停/按压做合成器缩放的卡片：背景层永远慢半拍，只画不依赖位移的玻璃。
         private readonly HashSet<Border> _animated = new();
         private int _lastPosed = -1;
@@ -159,6 +198,24 @@ public static class GlassPanes
             var matched = _cards.Count;
             if (_cards.Count > MaxPanes) _cards.RemoveRange(MaxPanes, _cards.Count - MaxPanes);
 
+            // 标记为 Tag="glass" 的按钮单独收集：工具条按钮不占卡片名额，但同样要透镜。
+            _overlays.Clear();
+            foreach (var button in Find<Button>(_page))
+            {
+                if (!Equals(button.Tag, "glass")) continue;
+                if (!button.IsLoaded || button.ActualWidth < 12 || button.ActualHeight < 12) continue;
+                if (!IsEffectivelyVisible(button)) continue;
+                if (!InView(button, view, viewWidth, viewHeight, marginX, marginY)) continue;
+                if (!InScrollViewport(button, view)) continue;
+                // 强调色主按钮保持自己的渐变底：它的作用是「一眼看见的主操作」，
+                // 换成半透明磨砂会和卡片糊成一片（文字对比度也会掉）。圆角仍然跟着形状设置走。
+                if (ReferenceEquals(button.Style, GlassStyle("AccentButton"))) continue;
+                // 透镜只负责「背景层在这一块怎么折射」，按钮自己的底色还得是能透出背景的半透明材质，
+                // 否则一块不透明的深色底会把透镜整个盖住 —— 看起来就和普通按钮没区别。
+                button.Background = GlassButtonBrush();
+                _overlays.Add(button);
+            }
+
 
             // 数量组合变化时才写一条：卡片数 / 行卡数 / 上限 / 大容器阈值，方便真机核对“全覆盖”有没有生效。
             var signature = cardCount + "/" + rowCount + "/" + matched + "/" + _cards.Count + "/" + nested;
@@ -186,6 +243,29 @@ public static class GlassPanes
 
         private static Style? GlassStyle(string key)
             => Application.Current.Resources.TryGetValue(key, out var value) ? value as Style : null;
+
+        private static AcrylicBrush? _glassButtonBrush;
+        private static bool _glassButtonLight;
+
+        /// <summary>
+        /// 玻璃按钮的半透明底：用 Acrylic（不是纯色）才能在按钮范围内把背后的动画背景糊开，
+        /// 和卡片的磨砂观感一致。按主题缓存一份，切主题时重建。
+        /// </summary>
+        private static Brush GlassButtonBrush()
+        {
+            var light = ThemeManager.IsLight;
+            if (_glassButtonBrush is not null && _glassButtonLight == light) return _glassButtonBrush;
+            var tint = light ? Windows.UI.Color.FromArgb(0xFF, 0xF4, 0xF8, 0xFC) : Windows.UI.Color.FromArgb(0xFF, 0x0E, 0x15, 0x22);
+            _glassButtonBrush = new AcrylicBrush
+            {
+                TintColor = tint,
+                TintOpacity = light ? 0.55 : 0.42,
+                TintLuminosityOpacity = light ? 0.55 : 0.30,
+                FallbackColor = Windows.UI.Color.FromArgb(0xFF, tint.R, tint.G, tint.B),
+            };
+            _glassButtonLight = light;
+            return _glassButtonBrush;
+        }
 
         /// <summary>透镜的坐标参照物：背景层才是真正的视口。</summary>
         private FrameworkElement ViewportRoot()
@@ -222,8 +302,37 @@ public static class GlassPanes
         }
 
         /// <summary>每帧由 Win2D 背景调用，坐标实时取自 XAML 视觉树。</summary>
+        // 几何缓存已关闭：虚拟化列表是「分批把行插进视觉树」的，行卡在插入后还会被上面的行往下顶，
+        // 缓存 120ms 就会让透镜停在旧位置（画出来是一块错位的玻璃卡在卡片里，看起来像两层）。
+        // 现在每帧重新取一次坐标（可见卡片 ≤28 块），代价远小于错位带来的观感问题。
+        private readonly List<GlassPane> _cachedPanes = new();
+        private long _cachedAt = long.MinValue;
+        private const int CacheFreshMs = 0;
+        private int _cachedEpoch = -1;
+
+        /// <summary>每帧由 Win2D 背景调用。几何按 120ms 缓存，着色器每帧实时折射。</summary>
         public IEnumerable<GlassPane> BuildPanes()
         {
+            // 静态液态玻璃：材质由卡片自身的渐变 + 描边提供，背景层不再逐卡出透镜。
+            // （实时折射版把 LensEnabled 改回 true 即可；当时的问题是矩形对齐，需要先修坐标。）
+            if (!LensEnabled) yield break;
+            if (_suspended) yield break;
+            if (_cachedPanes.Count > 0 && _cachedEpoch == Epoch && Environment.TickCount64 - _cachedAt < CacheFreshMs)
+            {
+                for (var i = 0; i < _cachedPanes.Count; i++) yield return _cachedPanes[i];
+                yield break;
+            }
+            _cachedPanes.Clear();
+            foreach (var pane in BuildPanesCore()) _cachedPanes.Add(pane);
+            _cachedAt = Environment.TickCount64;
+            _cachedEpoch = Epoch;
+            for (var i = 0; i < _cachedPanes.Count; i++) yield return _cachedPanes[i];
+        }
+
+        private IEnumerable<GlassPane> BuildPanesCore()
+        {
+            // 切页淡入期间暂停出图：此刻卡片位置/可见性都在变，算了也会被丢弃，纯浪费 UI 线程。
+            if (_suspended) yield break;
             var backdrop = ShellPage.Current?.GlassBackdrop;
             if (backdrop is null || _page.ActualWidth < 10) yield break;
             // 300ms 重扫：滚动时新进入视口的行卡最多晚 0.3 秒补上透镜（再慢就会明显看到「先透明后玻璃」）。
@@ -233,6 +342,12 @@ public static class GlassPanes
             var viewHeight = (double)backdrop.ActualHeight;
             var posed = 0;
             var emitted = 0;
+            if (FullSurfaceSheet)
+            {
+                // 整屏一整块玻璃：卡片、列表、工具条都只是这层玻璃上的内容，不再逐块描边。
+                yield return new GlassPane(0, 0, viewWidth, viewHeight, 0, 0.92, false, 0.0);
+                yield break;
+            }
             for (var i = 0; i < _cards.Count; i++)
             {
                 if (emitted >= MaxPanes) yield break;
@@ -282,6 +397,28 @@ public static class GlassPanes
                 var hover = _hover.TryGetValue(card, out var hoverState) && hoverState.Over ? 1.0 : 0.0;
                 yield return new GlassPane(x, y, width, height, radius, i < 4 ? 1.0 : 0.86, _animated.Contains(card), hover);
             }
+            // 工具条按钮的透镜：位置、圆角都取自按钮本身，不参与悬浮/按压的姿态跟随
+            // （按钮自己有一套填充变化，透镜只要跟着矩形走就够了）。
+            for (var i = 0; i < _overlays.Count; i++)
+            {
+                if (emitted >= MaxPanes) yield break;
+                var button = _overlays[i];
+                if (!button.IsLoaded || !IsEffectivelyVisible(button)) continue;
+                Point origin;
+                try { origin = button.TransformToVisual(backdrop).TransformPoint(new Point(0, 0)); }
+                catch { continue; }
+                var width = button.ActualWidth;
+                var height = button.ActualHeight;
+                var x = origin.X;
+                var y = origin.Y;
+                var radius = button.CornerRadius.TopLeft;
+                if (radius <= 0) radius = Math.Min(width, height) / 2;
+                if (x + width < 0 || y + height < 0 || x > viewWidth || y > viewHeight) continue;
+                if (!ClipToScrollViewport(button, backdrop, ref x, ref y, ref width, ref height, ref radius)) continue;
+                emitted++;
+                yield return new GlassPane(x, y, width, height, radius, 1.0, false, 0.0);
+            }
+
             // 只在「有卡在动 / 全部静止」之间切换时写一条；悬停时每帧命中数都在变，
             // 按数值写日志会一秒刷几十行。
             if (DebugLog && (posed > 0) != (_lastPosed > 0))

@@ -45,3 +45,7 @@ archives/*
 archives/*/*
 !archives/*/MANIFEST.json
 !archives/*/SHA256SUMS
+
+# 音乐扫码 sidecar 的运行时与依赖（由 scripts/prepare-sidecar.ps1 还原）
+sidecar/node.exe
+sidecar/node_modules/

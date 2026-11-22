@@ -1,0 +1,286 @@
+﻿<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="NovaLink.Lumen.Views.Pages.MusicPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Transparent">
+
+    <Grid x:Name="PageRoot" Margin="32,72,32,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 页头 -->
+        <Grid Margin="0,0,0,14">
+            <StackPanel Spacing="5">
+                <TextBlock Text="SOUND ATLAS" Style="{StaticResource TextEyebrow}" />
+                <TextBlock Text="音乐" Style="{StaticResource TextPageTitle}" />
+                <TextBlock x:Name="PageSubtitle" Text="先选一个音乐商。登录后出现搜索框，下面会给一份推荐，也可以直接随机播放。"
+                           Style="{StaticResource TextBody}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                <Button x:Name="LoginButton" Tag="glass" Style="{StaticResource GhostButton}" Click="Login_Click"
+                        ToolTipService.ToolTip="网易云扫码登录">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE77B;" FontSize="14" />
+                        <TextBlock x:Name="LoginButtonText" Text="登录" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 音乐商三选一 -->
+        <Grid Grid.Row="1" ColumnSpacing="12" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Button x:Name="ProviderNetease" Grid.Column="0" Tag="netease" Style="{StaticResource GhostButton}"
+                    Height="72" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Padding="12,8" Click="Provider_Click">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="12" Background="#26EC4141" VerticalAlignment="Center">
+                        <Viewbox Width="21" Height="21">
+                            <Path Fill="#EC4141" Data="M13.046 9.388a3.919 3.919 0 0 0-.66.19c-.809.312-1.447.991-1.666 1.775a2.269 2.269 0 0 0-.074.81c.048.546.333 1.05.764 1.35a1.483 1.483 0 0 0 2.01-.286c.406-.531.355-1.183.24-1.636-.098-.387-.22-.816-.345-1.249a64.76 64.76 0 0 1-.269-.954zm-.82 10.07c-3.984 0-7.224-3.24-7.224-7.223 0-.98.226-3.02 1.884-4.822A7.188 7.188 0 0 1 9.502 5.6a.792.792 0 1 1 .587 1.472 5.619 5.619 0 0 0-2.795 2.462 5.538 5.538 0 0 0-.707 2.7 5.645 5.645 0 0 0 5.638 5.638c1.844 0 3.627-.953 4.542-2.428 1.042-1.68.772-3.931-.627-5.238a3.299 3.299 0 0 0-1.437-.777c.172.589.334 1.18.494 1.772.284 1.12.1 2.181-.519 2.989-.39.51-.956.888-1.592 1.064a3.038 3.038 0 0 1-2.58-.44 3.45 3.45 0 0 1-1.44-2.514c-.04-.467.002-.93.128-1.376.35-1.256 1.356-2.339 2.622-2.826a5.5 5.5 0 0 1 .823-.246l-.134-.505c-.37-1.371.25-2.579 1.547-3.007.329-.109.68-.145 1.025-.105.792.09 1.476.592 1.709 1.023.258.507-.096 1.153-.706 1.153a.788.788 0 0 1-.54-.213c-.088-.08-.163-.174-.259-.247a.825.825 0 0 0-.632-.166.807.807 0 0 0-.634.551c-.056.191-.031.406.02.595.07.256.159.597.217.82 1.11.098 2.162.54 2.97 1.296 1.974 1.844 2.35 4.886.892 7.233-1.197 1.93-3.509 3.177-5.889 3.177zM0 12c0 6.627 5.373 12 12 12s12-5.373 12-12S18.627 0 12 0 0 5.373 0 12Z" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="网易云音乐" FontSize="13.5" />
+                        <TextBlock x:Name="NeteaseState" Text="未登录" FontSize="11"
+                                   Foreground="{StaticResource BrushTextTertiary}" />
+                    </StackPanel>
+                </Grid>
+            </Button>
+
+
+            <Button x:Name="ProviderQq" Grid.Column="1" Tag="qq" Style="{StaticResource GhostButton}"
+                    Height="72" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Padding="12,8" Click="Provider_Click">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="12" Background="#2631C27C" VerticalAlignment="Center">
+                        <Border Width="21" Height="21" CornerRadius="6" Background="#31C27C">
+                            <TextBlock Text="♪" FontSize="13" FontWeight="SemiBold" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="QQ 音乐" FontSize="13.5" />
+                        <TextBlock x:Name="QqState" Text="未登录" FontSize="11"
+                                   Foreground="{StaticResource BrushTextTertiary}" />
+                    </StackPanel>
+                </Grid>
+            </Button>
+
+            <Button x:Name="ProviderKugou" Grid.Column="2" Tag="kugou" Style="{StaticResource GhostButton}"
+                    Height="72" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Padding="12,8" Click="Provider_Click">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="12" Background="#262AA3E0" VerticalAlignment="Center">
+                        <Border Width="21" Height="21" CornerRadius="6" Background="#2AA3E0">
+                            <TextBlock Text="K" FontSize="13" FontWeight="SemiBold" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="酷狗音乐" FontSize="13.5" />
+                        <TextBlock x:Name="KugouState" Text="免登录" FontSize="11"
+                                   Foreground="{StaticResource BrushTextTertiary}" />
+                    </StackPanel>
+                </Grid>
+            </Button>
+            <Button x:Name="ProviderLocal" Grid.Column="3" Tag="local" Style="{StaticResource GhostButton}"
+                    Height="72" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Padding="12,8" Click="LocalMusic_Click">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="12" Background="#267C8FA8" VerticalAlignment="Center">
+                        <Border Width="21" Height="21" CornerRadius="6" Background="#7C8FA8">
+                            <FontIcon Glyph="&#xE8D6;" FontSize="11" Foreground="White"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="本地音乐" FontSize="13.5" />
+                        <TextBlock x:Name="LocalState" Text="未导入" FontSize="11"
+                                   Foreground="{StaticResource BrushTextTertiary}" />
+                    </StackPanel>
+                </Grid>
+            </Button>
+        </Grid>
+            <!-- 登录闸门：选中需要登录的音乐商时先看到这一块 -->
+            <Border x:Name="LoginGate" Grid.Row="2" Style="{StaticResource GlassCard}" Padding="18" VerticalAlignment="Top"
+                    Visibility="Collapsed">
+                <Grid ColumnSpacing="18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="QrShell" Width="168" Height="168" CornerRadius="12" Background="#0AFFFFFF"
+                            BorderBrush="{StaticResource BrushGlassRim}" BorderThickness="1" Visibility="Collapsed">
+                        <Image x:Name="QrImage" Stretch="Uniform" Margin="8" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock x:Name="GateTitle" Text="先登录" Style="{StaticResource TextSectionTitle}" />
+                        <TextBlock x:Name="LoginHintText" Text="" Style="{StaticResource TextBody}" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="LoginActionButton" Tag="glass" Style="{StaticResource AccentButton}"
+                                    Click="LoginAction_Click" Content="重新获取二维码" />
+                            <Button x:Name="LoginCloseButton" Style="{StaticResource GhostButton}"
+                                    Click="LoginClose_Click" Content="暂时跳过" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 登录之后：搜索框 + 推荐 + 结果 -->
+            <ScrollViewer x:Name="BrowseArea" Grid.Row="2" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled"
+                          Visibility="Collapsed">
+                <StackPanel Spacing="12" Padding="0,0,0,16">
+                    <Border Style="{StaticResource GlassCard}" Padding="14" Margin="0,0,0,2">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="QueryBox" Style="{StaticResource SearchField}" Height="42"
+                                         PlaceholderText="搜索歌曲、歌手或专辑" KeyDown="QueryBox_KeyDown" />
+                                <Button x:Name="SearchButton" Grid.Column="1" Tag="glass"
+                                        Style="{StaticResource AccentButton}" Click="Search_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE721;" FontSize="14" />
+                                        <TextBlock Text="搜索" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <TextBlock x:Name="StatusText" Text="输入关键词开始搜索。" Style="{StaticResource TextBody}"
+                                       Foreground="{StaticResource BrushTextTertiary}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 推荐 + 随机播放 -->
+                    <StackPanel x:Name="RecommendSection" Spacing="8">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="推荐" Style="{StaticResource TextSectionTitle}" />
+                                <TextBlock x:Name="RecommendCaption" Text="" Style="{StaticResource TextBody}"
+                                           Foreground="{StaticResource BrushTextTertiary}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                                <Button x:Name="ShuffleButton" Tag="glass" Style="{StaticResource GhostButton}"
+                                        Click="Shuffle_Click" Content="随机来一首" />
+                            </StackPanel>
+                        </Grid>
+                        <!-- 每个音源自己的入口（榜单 / 私人电台），点了就把它的歌铺到下面 -->
+                        <StackPanel x:Name="ShortcutPanel" Orientation="Horizontal" Spacing="8" />
+                        <StackPanel x:Name="RecommendPanel" Spacing="8" />
+                    </StackPanel>
+
+                    <!-- 搜索结果 -->
+                    <StackPanel x:Name="ResultsSection" Spacing="8" Visibility="Collapsed">
+                        <Grid>
+                            <TextBlock x:Name="ResultsTitle" Text="搜索结果" Style="{StaticResource TextSectionTitle}" />
+                            <Button x:Name="BackToRecommend" Style="{StaticResource GhostButton}"
+                                    HorizontalAlignment="Right" Click="BackToRecommend_Click" Content="返回推荐" />
+                        </Grid>
+                        <StackPanel x:Name="ResultsPanel" Spacing="8" />
+                    <!-- 本地音乐：原来在「设置 → 音乐」，按用户要求迁到音乐页 -->
+                </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer x:Name="LocalMusicSection" Grid.Row="2" Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled">
+                <StackPanel Spacing="12" Padding="0,0,0,16">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="本地音乐" Style="{StaticResource TextSectionTitle}" />
+                            <TextBlock x:Name="LocalMusicHint" Text="未导入音乐" Style="{StaticResource TextSmall}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" x:Name="LocalAddButton" Content="添加音乐" Style="{StaticResource AccentButton}"
+                                Height="36" Padding="16,0" VerticalAlignment="Center" Click="ImportLocalMusic_Click" />
+                        <Button Grid.Column="2" Content="清空列表" Style="{StaticResource GhostButton}"
+                                Height="36" Padding="14,0" VerticalAlignment="Center" Click="ClearLocalMusic_Click" />
+                        <ComboBox Grid.Column="3" x:Name="LocalMusicMode" Width="140" MinHeight="36" VerticalAlignment="Center"
+                                  Foreground="{StaticResource BrushText}" Background="{StaticResource BrushField}"
+                                  BorderBrush="{StaticResource BrushFieldBorder}" SelectionChanged="LocalMusicMode_Changed">
+                            <ComboBoxItem Content="单曲循环" Tag="one" />
+                            <ComboBoxItem Content="列表循环" Tag="list" />
+                            <ComboBoxItem Content="随机播放" Tag="shuffle" />
+                        </ComboBox>
+                    </Grid>
+
+                    <!-- 曲目列表：排版与在线音乐完全一致（序号 / 标题+副标题 / 播放） -->
+                    <StackPanel x:Name="LocalMusicList" Spacing="6" />
+
+                    <!-- 相关设置放在列表最底部 -->
+                    <Border Style="{StaticResource GlassCard}" Margin="0,6,0,0">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="音量" Style="{StaticResource TextSmall}" VerticalAlignment="Center" />
+                                <Slider x:Name="LocalMusicVolume" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.01"
+                                        ValueChanged="LocalMusicVolume_Changed" VerticalAlignment="Center" />
+                                <TextBlock x:Name="LocalMusicVolumeText" Grid.Column="2" Text="65%" Style="{StaticResource TextSmall}"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <Border Height="1" Background="{StaticResource BrushBorderSubtle}" />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="记住上次听到哪里" FontSize="13.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="下次打开启动器时回到同一首、同一位置。" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="LocalMusicRemember" Grid.Column="1" VerticalAlignment="Center"
+                                              OnContent="已开启" OffContent="已关闭" Toggled="LocalMusicRemember_Toggled" />
+                            </Grid>
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="启动时自动播放" FontSize="13.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="上次退出时在播放就接着放；关闭则先暂停。" Style="{StaticResource TextSmall}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="LocalMusicAutoplay" Grid.Column="1" VerticalAlignment="Center"
+                                              OnContent="已开启" OffContent="已关闭" Toggled="LocalMusicAutoplay_Toggled" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+</Page>

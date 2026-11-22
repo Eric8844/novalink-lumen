@@ -8,7 +8,13 @@ public static class CrashAnalyzer
 {
     public static CrashDiagnosis? Analyze(string log, int? exitCode = null)
     {
-        var text = log ?? "";
+        // 启动器自己写进日志的行（以 [Lumen] 开头）里会出现「OpenGL」等词（例如性能模式回退记录），
+        // 参与匹配会让正常退出被误判成显卡错误，所以先剔除再分析。
+        var raw = log ?? "";
+        var text = raw.Contains("[Lumen]", StringComparison.Ordinal)
+            ? string.Join('\n', raw.Split('\n').Where(line =>
+                !line.Contains("[Lumen]", StringComparison.OrdinalIgnoreCase)))
+            : raw;
         if (Regex.IsMatch(text, "OutOfMemoryError|Java heap space", RegexOptions.IgnoreCase))
             return new("内存不足", "游戏在启动或加载世界时耗尽了 Java 堆内存。", "在版本设置中提高内存，或减少同时加载的模组。");
         if (Regex.IsMatch(text, "StackOverflowError|stack overflow", RegexOptions.IgnoreCase))
@@ -21,7 +27,11 @@ public static class CrashAnalyzer
             return new("本地运行库缺失", "游戏启动时没有找到 LWJGL 等原生库，和模组兼容性无关。", "重新启动一次让启动器补全原生库；仍然失败时检查 Java 架构是否为 64 位。");
         if (Regex.IsMatch(text, "NoSuchMethodError|NoClassDefFoundError|ClassNotFoundException", RegexOptions.IgnoreCase))
             return new("模组与游戏版本不兼容", "某个模组调用了当前版本不存在的类或方法。", "确认模组支持当前 Minecraft 与加载器版本。");
-        if (Regex.IsMatch(text, "Pixel format not accelerated|GLFW error 65542|Failed to create GLFW window|OpenGL", RegexOptions.IgnoreCase))
+        // 只匹配「真的建不出图形窗口」的写法。以前这里直接匹配 OpenGL 三个字母，
+        // 而正常日志里也有 “OpenGL 4.6.0 / OpenGL info” 这种行，退出游戏时就会被误报成显卡错误。
+        if (Regex.IsMatch(text,
+                "Pixel format not accelerated|GLFW error 65542|GLFW error 65539|Failed to create GLFW window|Couldn't set pixel format|OpenGL (?:error|ERROR|failure|Failure)|GL_INVALID_OPERATION",
+                RegexOptions.IgnoreCase))
             return new("显卡驱动或 OpenGL 不可用", "游戏无法创建图形窗口。", "更新显卡驱动，或在远程桌面/虚拟机中使用软渲染。");
         if (Regex.IsMatch(text, "ConnectException|Connection refused|UnknownHostException|SocketTimeoutException|Failed to connect", RegexOptions.IgnoreCase))
             return new("网络连接失败", "游戏或登录服务无法连接到服务器。", "检查网络、代理与 DNS；使用代理时确认游戏进程也走代理，然后重试。");

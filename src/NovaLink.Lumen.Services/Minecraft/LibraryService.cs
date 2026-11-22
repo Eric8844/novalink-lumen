@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using NovaLink.Lumen.Core.Models;
 using NovaLink.Lumen.Core;
 
@@ -18,7 +19,7 @@ namespace NovaLink.Lumen.Services.Minecraft;
 /// </summary>
 public sealed class LibraryService
 {
-    private sealed record Meta(
+    internal sealed record Meta(
         string? DisplayName,
         string? Version,
         string? Loader,
@@ -31,17 +32,96 @@ public sealed class LibraryService
     private readonly AppPaths _paths;
     private readonly ConcurrentDictionary<string, (long Ticks, long Length, Meta Meta)> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public LibraryService(AppPaths paths) => _paths = paths;
+    private long _lastCacheSaveTicks;
 
+    public LibraryService(AppPaths paths)
+    {
+        _paths = paths;
+        LoadCache();
+    }
+
+    /// <summary>
+    /// 元数据缓存落盘：每次启动都要重新解析 58 个 jar（读 JSON/TOML、抽图标）要花几百毫秒，
+    /// 表现为「一进库页就卡一下」。缓存按「修改时间 + 长度」校验，文件改动后自动失效。
+    /// 格式刻意用最简单的制表符文本 + base64 字段：不依赖序列化器，也不会被描述里的换行搞坏。
+    /// </summary>
+    private string CacheFile => Path.Combine(_paths.Cache, "library-meta-cache.tsv");
+
+    private static string Encode(string? value)
+        => value is null ? "~" : Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+
+    private static string? Decode(string value)
+        => value == "~" ? null : Encoding.UTF8.GetString(Convert.FromBase64String(value));
+
+    private void LoadCache()
+    {
+        try
+        {
+            if (!File.Exists(CacheFile)) return;
+            foreach (var line in File.ReadAllLines(CacheFile, Encoding.UTF8))
+            {
+                var parts = line.Split('\t');
+                if (parts.Length < 11) continue;
+                if (!long.TryParse(parts[1], out var ticks) || !long.TryParse(parts[2], out var length)) continue;
+                if (!int.TryParse(parts[10], out var packFormat)) packFormat = 0;
+                var path = Decode(parts[0]);
+                if (string.IsNullOrEmpty(path)) continue;
+                var meta = new Meta(Decode(parts[3]), Decode(parts[4]), Decode(parts[5]), Decode(parts[6]),
+                    Decode(parts[7]), Decode(parts[8]), Decode(parts[9]), packFormat);
+                _cache[path] = (ticks, length, meta);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>最多每 5 秒落一次盘，避免扫描刷屏时反复写文件。</summary>
+    private void SaveCacheIfDue()
+    {
+        var now = Environment.TickCount64;
+        if (_lastCacheSaveTicks != 0 && now - _lastCacheSaveTicks < 5000) return;
+        _lastCacheSaveTicks = now;
+        try
+        {
+            var folder = Path.GetDirectoryName(CacheFile);
+            if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+            var builder = new StringBuilder(_cache.Count * 160);
+            foreach (var pair in _cache)
+            {
+                var meta = pair.Value.Meta;
+                builder.Append(Encode(pair.Key)).Append('\t')
+                    .Append(pair.Value.Ticks).Append('\t')
+                    .Append(pair.Value.Length).Append('\t')
+                    .Append(Encode(meta.DisplayName)).Append('\t')
+                    .Append(Encode(meta.Version)).Append('\t')
+                    .Append(Encode(meta.Loader)).Append('\t')
+                    .Append(Encode(meta.Description)).Append('\t')
+                    .Append(Encode(meta.Authors)).Append('\t')
+                    .Append(Encode(meta.IconPath)).Append('\t')
+                    .Append(Encode(meta.Sha1)).Append('\t')
+                    .Append(meta.PackFormat).Append('\n');
+            }
+            File.WriteAllText(CacheFile, builder.ToString(), new UTF8Encoding(false));
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "lumen-cache-error.txt"),
+                    DateTime.Now.ToString("HH:mm:ss") + " " + ex + Environment.NewLine);
+            }
+            catch { }
+        }
+    }
     public LibrarySnapshot Scan(InstanceSummary instance)
     {
         var root = instance.GameDir;
-        var mods = Files(Path.Combine(root, "mods"), instance, "mod", "*.jar", "*.jar.disabled")
+        var mods = BuildAll(Path.Combine(root, "mods"), instance, "mod", "*.jar", "*.jar.disabled")
             .GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).OrderBy(x => x.Title, StringComparer.CurrentCulture).ToList();
         var worlds = Directories(Path.Combine(root, "saves"))
             .Where(item => File.Exists(Path.Combine(item.Path, "level.dat"))).ToList();
-        var resourcePacks = Files(Path.Combine(root, "resourcepacks"), instance, "resourcepack", "*.zip", "*.zip.disabled").ToList();
-        var shaderPacks = Files(Path.Combine(root, "shaderpacks"), instance, "shader", "*.zip", "*.zip.disabled").ToList();
+        var resourcePacks = BuildAll(Path.Combine(root, "resourcepacks"), instance, "resourcepack", "*.zip", "*.zip.disabled").ToList();
+        var shaderPacks = BuildAll(Path.Combine(root, "shaderpacks"), instance, "shader", "*.zip", "*.zip.disabled").ToList();
+        SaveCacheIfDue();
         return new LibrarySnapshot(mods, worlds, resourcePacks, shaderPacks);
     }
 
@@ -167,14 +247,72 @@ public sealed class LibraryService
         return Path.Combine(folder, stem + "-" + Guid.NewGuid().ToString("N")[..6] + ext);
     }
 
-    private IEnumerable<LibraryItem> Files(string dir, InstanceSummary instance, string kind, string pattern, string? extraPattern)
+    /// <summary>
+    /// 按需计算文件 SHA1（打开模组详情时才需要，用于 Modrinth 指纹匹配）。
+    /// 扫描阶段不再预先算，省掉「进库页读一遍几百 MB 文件」的开销；结果会回填进缓存。
+    /// </summary>
+    public string? Sha1Of(LibraryItem item)
     {
-        if (!Directory.Exists(dir)) yield break;
-        foreach (var path in Directory.EnumerateFiles(dir, pattern))
-            yield return Build(path, instance, kind, false);
-        if (extraPattern is not null)
-            foreach (var path in Directory.EnumerateFiles(dir, extraPattern))
-                yield return Build(path, instance, kind, false);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(item.Sha1)) return item.Sha1;
+            var found = _cache.TryGetValue(item.Path, out var entry);
+            if (found && !string.IsNullOrWhiteSpace(entry.Meta.Sha1)) return entry.Meta.Sha1;
+            var hash = Convert.ToHexString(SHA1.HashData(File.ReadAllBytes(item.Path))).ToLowerInvariant();
+            if (found && entry.Meta is not null)
+            {
+                _cache[item.Path] = (entry.Ticks, entry.Length, entry.Meta with { Sha1 = hash });
+                _lastCacheSaveTicks = 0;
+                SaveCacheIfDue();
+            }
+            return hash;
+        }
+        catch { return null; }
+    }
+
+    private IEnumerable<LibraryItem> Files(string dir, InstanceSummary instance, string kind, string pattern, string? extraPattern)
+        => BuildAll(dir, instance, kind, pattern, extraPattern);
+
+    /// <summary>
+    /// 并行建条目：每个 jar 要解压读元数据、抽图标、算 SHA1，串行做 58 个就是几百毫秒。
+    /// 这里先枚举路径再按 4 路并行解析，结果仍按路径顺序，保证列表顺序稳定。
+    /// </summary>
+    private List<LibraryItem> BuildAll(string dir, InstanceSummary instance, string kind, string pattern, string? extraPattern)
+    {
+        var result = new List<LibraryItem>();
+        if (!Directory.Exists(dir)) return result;
+        var paths = new List<string>();
+        try
+        {
+            paths.AddRange(Directory.EnumerateFiles(dir, pattern));
+            if (extraPattern is not null) paths.AddRange(Directory.EnumerateFiles(dir, extraPattern));
+        }
+        catch { }
+        if (paths.Count == 0) return result;
+        paths.Sort(StringComparer.OrdinalIgnoreCase);
+        var built = new LibraryItem?[paths.Count];
+        try
+        {
+            Parallel.For(0, paths.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, index =>
+            {
+                try { built[index] = Build(paths[index], instance, kind, false); }
+                catch { }
+            });
+        }
+        catch
+        {
+            // 并行化失败（极少见）就退回串行，宁可慢也要出结果。
+            for (var index = 0; index < paths.Count; index++)
+            {
+                try { built[index] ??= Build(paths[index], instance, kind, false); }
+                catch { }
+            }
+        }
+        foreach (var item in built)
+        {
+            if (item is not null) result.Add(item);
+        }
+        return result;
     }
 
     private IEnumerable<LibraryItem> Directories(string dir)
@@ -214,10 +352,17 @@ public sealed class LibraryService
             catch { }
         }
         var displayName = directory ? WorldName(path) : meta.DisplayName;
+        // 存档自带一张图标（saves/<世界>/icon.png，游戏内「截图」生成的缩略图），优先用它。
+        var iconPath = meta.IconPath;
+        if (iconPath is null && kind == "world" && directory)
+        {
+            var worldIcon = Path.Combine(path, "icon.png");
+            if (File.Exists(worldIcon)) iconPath = worldIcon;
+        }
         var loader = meta.Loader;
         if (string.IsNullOrWhiteSpace(loader) && kind == "mod" && instance is not null) loader = instance.Loader;
         return new LibraryItem(name, path, kind, size, modified, enabled, directory,
-            displayName, meta.Version, loader, meta.Description, meta.Authors, meta.IconPath, meta.Sha1, meta.PackFormat);
+            displayName, meta.Version, loader, meta.Description, meta.Authors, iconPath, meta.Sha1, meta.PackFormat);
     }
 
     private Meta ReadMeta(string path, InstanceSummary? instance, string kind)
@@ -227,9 +372,8 @@ public sealed class LibraryService
             return cached.Meta;
 
         string? sha1 = null;
-        try { sha1 = Convert.ToHexString(SHA1.HashData(File.ReadAllBytes(path))).ToLowerInvariant(); }
-        catch { }
-
+        // 不再在扫描时给每个 jar 算 SHA1：那要整个文件读一遍（这个整合包 58 个模组约 840 MB），
+        // 而 SHA1 只有「详情里查 Modrinth 指纹」才用得到，改成按需算（见 Sha1Of）。
         Meta meta = kind switch
         {
             "mod" => ReadMod(path, instance, sha1),
@@ -241,8 +385,7 @@ public sealed class LibraryService
         return meta;
     }
 
-    private Meta ReadMod(string path, InstanceSummary? instance, string? sha1)
-    {
+    private Meta ReadMod(string path, InstanceSummary? instance, string? sha1)    {
         using var zip = ZipFile.OpenRead(path);
         var fabric = zip.GetEntry("fabric.mod.json");
         if (fabric is not null)
@@ -354,7 +497,14 @@ public sealed class LibraryService
                 var folder = Path.Combine(_paths.Cache, "content-icons");
                 Directory.CreateDirectory(folder);
                 var target = Path.Combine(folder, hash + ext);
-                if (!File.Exists(target)) File.WriteAllBytes(target, bytes);
+                // 并行扫描时两个 jar 可能抽出同一张图：先写临时文件再抢占式改名，避免写一半被另一个线程读到。
+                if (!File.Exists(target))
+                {
+                    var temp = target + "." + Environment.CurrentManagedThreadId + ".tmp";
+                    File.WriteAllBytes(temp, bytes);
+                    try { File.Move(temp, target); }
+                    catch { try { File.Delete(temp); } catch { } }
+                }
                 return target;
             }
         }

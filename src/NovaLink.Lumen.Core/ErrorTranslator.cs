@@ -51,7 +51,8 @@ public static class ErrorTranslator
         ("could not find or load main class", "找不到游戏主类：版本文件可能损坏，请校验游戏文件。"),
         ("no lwjgl", "缺少图形库（LWJGL）：游戏文件不完整，请校验游戏文件。"),
         ("pixel format not accelerated", "显卡不支持所需的 OpenGL 模式：请更新显卡驱动，或关闭光影后重试。"),
-        ("opengl", "图形驱动报错（OpenGL）：请更新显卡驱动，或降低画质/关闭光影后重试。"),
+        ("glfw error", "图形驱动报错（GLFW）：请更新显卡驱动，或降低画质/关闭光影后重试。"),
+        ("opengl error", "图形驱动报错（OpenGL）：请更新显卡驱动，或降低画质/关闭光影后重试。"),
         ("exit code -1073741819", "游戏进程异常终止（0xC0000005 访问冲突）：多半是模组冲突、显卡驱动或内存问题。"),
         ("exit code -1073740791", "游戏进程异常终止（0xC0000409 堆栈溢出）：多半是模组冲突或内存不足。"),
     };

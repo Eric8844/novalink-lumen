@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using NovaLink.Lumen.Services;
 using NovaLink.Lumen.Startup;
 using NovaLink.Lumen.Views.Dialogs;
@@ -15,8 +15,28 @@ public partial class App : Application
     {
         InitializeComponent();
         UnhandledException += OnUnhandledException;
-    }
 
+        // 崩溃留痕：XAML 侧有 UnhandledException，但后台线程 / 未观察的 Task 异常走不到那里，
+        // 之前「切到 QQ 原生扫码弹窗 → 进程直接消失、日志一片空白」就是被这两类吞掉的。
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            try
+            {
+                var ex = e.ExceptionObject as Exception;
+                AppLog.Error("crash", "AppDomain 未处理异常（isTerminating=" + e.IsTerminating + "）：" + (ex?.ToString() ?? "unknown"));
+            }
+            catch { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            try { AppLog.Error("crash", "未观察的 Task 异常：" + e.Exception); } catch { }
+            e.SetObserved();
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { NodeSidecar.ShutdownAll(); } catch { }
+        };
+    }
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         var options = StartupOptions.FromEnvironment();
@@ -57,7 +77,8 @@ public partial class App : Application
         try
         {
             var settings = LumenRuntime.Settings.Settings;
-            ThemeManager.Initialize(settings.Theme, settings.Accent);
+            // 卡片材质先于主题应用：ThemeManager 在重建资源时要读它决定 Acrylic 的透明度。
+        ThemeManager.Initialize(settings.Theme, settings.Accent);
             _window = new MainWindow();
             _window.Closed += OnMainWindowClosed;
             _window.Activate();
@@ -249,6 +270,8 @@ public partial class App : Application
         if (options.SafeMode) parts.Add("safe-mode");
         if (options.NoPlugins) parts.Add("no-plugins");
         if (options.DevMode) parts.Add("dev-mode");
+        if (options.PerfHud) parts.Add("perf-hud");
+        if (options.FpsLimit > 0) parts.Add("fps-limit=" + options.FpsLimit);
         if (options.RestoreDataBackup) parts.Add("restore-data-backup");
         if (options.BackupIncludeCache) parts.Add("backup-include-cache");
         if (options.DataRoot is not null) parts.Add("data-root=" + options.DataRoot);

@@ -87,6 +87,7 @@ public sealed partial class SettingsPage
                 SetPluginsHint("安全模式下插件开关暂不可用，请先点上方「重新启用插件并重启」。", true);
 
             SyncDevModeSwitch();
+            GlassPanes.RescanActive();
         }
         catch (Exception ex)
         {
@@ -208,6 +209,7 @@ public sealed partial class SettingsPage
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(0)
         };
+        GlassPanes.Watch(card);
 
         // 卡片内容四周留白，避免行内元素贴边。
         var grid = new Grid { ColumnSpacing = 12, Margin = new Thickness(12, 10, 10, 10) };

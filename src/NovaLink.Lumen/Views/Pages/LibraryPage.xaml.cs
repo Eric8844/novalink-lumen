@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
@@ -32,15 +33,17 @@ public sealed partial class LibraryPage : Page
     private InstanceSummary? _current;
     private string _kind = "mod";
     private LibrarySnapshot? _snapshot;
-    private bool _bulkGuard;
     private LoadingState? _loading;
     private int _renderVersion;
+    private int _rowsBuilt;
     private FileSystemWatcher? _watcher;
     private DispatcherQueueTimer? _watchDebounce;
 
     public LibraryPage()
     {
         InitializeComponent();
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
         _loading = LoadingState.Attach(LoadingHost, "正在读取库…");
         _loading.Hide();
         Loaded += LibraryPage_Loaded;
@@ -55,10 +58,25 @@ public sealed partial class LibraryPage : Page
         _watcher?.Dispose();
         _watcher = null;
         _watchDebounce?.Stop();
+        _watchDebounce = null;
+    }
+
+    /// <summary>
+    /// 两条「轨道 + 胶囊」的圆角必须比里面的胶囊大一个 padding（4px），否则轨道是胶囊、
+    /// 内层是圆角矩形时，两圈弧线会各走各的，看起来就是「形状不统一」。
+    /// 圆角模式：内 12 + 4 = 16；胶囊模式：内 17（34 高的一半）+ 4 = 21。
+    /// </summary>
+    private void UpdateTrackCorners()
+    {
+        var pill = NovaLink.Lumen.ThemeManager.PillButtons;
+        var outer = new CornerRadius(pill ? 21 : 16);
+        InstanceTrack.CornerRadius = outer;
+        TabTrack.CornerRadius = outer;
     }
 
     private async void LibraryPage_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateTrackCorners();
         try
         {
             ShowBusy("正在读取实例…");
@@ -132,7 +150,7 @@ public sealed partial class LibraryPage : Page
         foreach (var item in _snapshot.Worlds) bytes += item.Size;
         foreach (var item in _snapshot.ResourcePacks) bytes += item.Size;
         foreach (var item in _snapshot.ShaderPacks) bytes += item.Size;
-        OverviewText.Text = mods + " 模组 · " + worlds + " 世界 · " + packs + " 资源 · 占用 " + FormatSize(bytes)
+        OverviewText.Text = mods + " 个模组 · " + worlds + " 个世界 · " + packs + " 个资源包 · 占用 " + FormatSize(bytes)
             + " · " + _instances.Count + " 个实例";
     }
 
@@ -146,14 +164,35 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await ReloadAsync();
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await ReloadAsync(force: true);
+
+    private sealed class SnapshotCacheEntry
+    {
+        public LibrarySnapshot Snapshot = null!;
+        public long Stamp;
+    }
+
+    // 进库扫描要读几十个 jar 的元数据，每次重新进页面都重扫一遍既慢又会在原生层留下
+    // 解码/异步 IO 句柄。这里按实例缓存最近一次结果，返回库页先秒开，文件监听或手动
+    // 刷新仍然强制重扫，所以外部改动不会丢。
+    private static readonly Dictionary<string, SnapshotCacheEntry> SnapshotCache = new(StringComparer.OrdinalIgnoreCase);
+    private const long SnapshotFreshMs = 30_000;
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string kind }) return;
+        var switchWatch = Stopwatch.StartNew();
+        _rowsBuilt = 0;
         SelectTab(kind);
         _selected.Clear();
         await RenderAsync(++_renderVersion);
+        var syncMs = switchWatch.ElapsedMilliseconds;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            var total = switchWatch.ElapsedMilliseconds;
+            if (total >= 30)
+                AppLog.Warn("library", "页签切换 " + kind + "：同步 " + syncMs + " ms，含布局 " + total + " ms，建行 " + _rowsBuilt);
+        });
     }
 
     private void SelectTab(string kind)
@@ -179,18 +218,29 @@ public sealed partial class LibraryPage : Page
         BatchDisableButton.Visibility = kind == "mod" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async Task ReloadAsync()
+    private async Task ReloadAsync(bool force = false)
     {
         if (_current is null) { HideBusy(); return; }
         var current = _current;
         var version = ++_renderVersion;
+        if (!force && SnapshotCache.TryGetValue(current.Id, out var cached)
+            && Environment.TickCount64 - cached.Stamp < SnapshotFreshMs)
+        {
+            _snapshot = cached.Snapshot;
+            await RenderAsync(version);
+            return;
+        }
         ShowBusy("正在扫描" + KindLabel + "…");
         try
         {
             // 磁盘扫描（读 jar 元数据、算 SHA1）全部放在后台线程。
+            var scanWatch = PerfTrace.Begin();
             var snapshot = await Task.Run(() => LumenRuntime.Library.Scan(current));
+            PerfTrace.End("库页-磁盘扫描", scanWatch, 8.0);
             if (version != _renderVersion) return;
             _snapshot = snapshot;
+            if (SnapshotCache.Count > 32) SnapshotCache.Clear();
+            SnapshotCache[current.Id] = new SnapshotCacheEntry { Snapshot = snapshot, Stamp = Environment.TickCount64 };
             await RenderAsync(version);
         }
         catch (Exception ex)
@@ -223,6 +273,7 @@ public sealed partial class LibraryPage : Page
     private Task RenderAsync(int version)
     {
         if (_current is null || _snapshot is null) return Task.CompletedTask;
+        var renderWatch = System.Diagnostics.Stopwatch.StartNew();
         var items = CurrentItems();
         var folder = NovaLink.Lumen.Services.Minecraft.LibraryService.FolderFor(_current, _kind);
         PathText.Text = folder;
@@ -246,10 +297,18 @@ public sealed partial class LibraryPage : Page
         // ItemsRepeater 只 realize 视口里的行；不要再逐行 Motion.RowIn，
         // 否则上百行会重新创建上百个 Storyboard，把虚拟化省下的时间又还回去。
         ItemList.UseStack(8);
-        ItemList.SetItems(items, item => BuildRow((LibraryItem)item));
+        var listWatch = PerfTrace.Begin();
+        ItemList.SetItems(items, _ => BuildRowShell(), rebind: (data, element) =>
+        {
+            if (element is Border row && data is LibraryItem item) BindRow(row, item);
+        });
+        PerfTrace.End("库页-建表", listWatch, 4.0);
         UpdateSelection();
-        // 行卡刚上屏：立刻重扫透镜，否则新行卡会先露一层透明底，等下一次定时重扫才补上液态玻璃。
-        GlassPanes.Rescan(this);
+        // 行卡由 VirtualizedList 的 ElementPrepared/ElementClearing 增量登记，切页签/刷新时不再全树重扫，
+        // 否则每次切页签都会在 UI 线程上多花一次扫描 + 重新挂 Hover 的时间。
+        renderWatch.Stop();
+        if (renderWatch.ElapsedMilliseconds >= 15)
+            AppLog.Warn("library", "库页渲染耗时 " + renderWatch.ElapsedMilliseconds + " ms，项目 " + items.Count + " 个");
         return Task.CompletedTask;
     }
 
@@ -290,7 +349,7 @@ public sealed partial class LibraryPage : Page
                 _watchDebounce = DispatcherQueue.CreateTimer();
                 _watchDebounce.IsRepeating = false;
                 _watchDebounce.Interval = TimeSpan.FromMilliseconds(600);
-                _watchDebounce.Tick += (_, _) => _ = ReloadAsync();
+                _watchDebounce.Tick += (_, _) => _ = ReloadAsync(force: true);
             }
             // 每次事件都重新计时，避免批量删除时整目录被反复扫描。
             _watchDebounce.Start();
@@ -351,119 +410,312 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private Border BuildRow(LibraryItem item)
+    private readonly Dictionary<Border, RowParts> _rowParts = new();
+
+    /// <summary>
+    /// 行卡外壳：视觉树只建一次，滚动时由 VirtualizedList 的元素池回收复用。
+    /// 以前每 realize 一行都新建 Border + Grid + 十几个元素，实测单行 2~3.5 ms；
+    /// 快速滚动一帧 realize 两三行就是十几毫秒 —— 这就是库页「一往下滑帧时间就拉长」的主因。
+    /// 行内所有事件闭包都不捕获具体条目，只读 parts.Item，所以复用只要换数据。
+    /// </summary>
+    private Border BuildRowShell()
     {
         var card = new Border
         {
             // 玻璃行卡片：观感统一交给 Theme.xaml 的 GlassRow（淡玻璃填充 + 主题描边 + 14 圆角）。
             // GlassPanes 只按 Style 识别玻璃，所以这里必须走样式，不能逐个设属性。
             Style = (Style)Application.Current.Resources["GlassRow"],
-            Padding = new Thickness(12, 10, 14, 10)
+            // 行高统一：内容（标题/描述行数）不一样时，Auto 高度会让列表参差不齐。
+            MinHeight = 84,
+            Padding = new Thickness(12, 10, 14, 10),
+            Tag = "no-motion"
         };
+        GlassPanes.Watch(card);
         var grid = new Grid { ColumnSpacing = 11 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var check = new CheckBox
+        var parts = new RowParts();
+
+        parts.CheckGlyph = new FontIcon
         {
-            Tag = item,
-            IsChecked = _selected.Contains(item.Path),
-            MinWidth = 0,
-            VerticalAlignment = VerticalAlignment.Center
+            Glyph = "\uE73E",
+            FontSize = 10,
+            Foreground = ThemeManager.Brush("BrushOnAccent", Color.FromArgb(0xFF, 0, 0, 0))
         };
-        check.Checked += (_, _) => SetSelected(item, true);
-        check.Unchecked += (_, _) => SetSelected(item, false);
-        Grid.SetColumn(check, 0);
-        grid.Children.Add(check);
-
-        var mark = BuildMark(item);
-        Grid.SetColumn(mark, 1);
-        grid.Children.Add(mark);
-
-        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        titleRow.Children.Add(new TextBlock
+        // 行内选择框用轻量 Border 自绘，不用 CheckBox：原生 CheckBox 的视觉状态/指针事件
+        // 会在原生层留下大量 Event 句柄，反复进出库页句柄只涨不降。
+        parts.Check = new Button
         {
-            Text = item.Title,
+            Width = 20,
+            Height = 20,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+            BorderBrush = ThemeManager.BrushCardBorder,
+            Content = parts.CheckGlyph
+        };
+        parts.Check.Click += (_, _) => ToggleRowSelection(parts);
+        Grid.SetColumn(parts.Check, 0);
+        grid.Children.Add(parts.Check);
+
+        parts.MarkLetter = new TextBlock
+        {
+            FontSize = 15,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["BrushMint"]
+        };
+        parts.Mark = new Border
+        {
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(11),
+            Background = ThemeManager.Brush("BrushAccentSoft", Alpha(ThemeManager.Accent, 0x14)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = parts.MarkLetter
+        };
+        Grid.SetColumn(parts.Mark, 1);
+        grid.Children.Add(parts.Mark);
+
+        parts.Title = new TextBlock
+        {
             FontSize = 13.5,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 520
-        });
-        if (!item.Enabled)
-            titleRow.Children.Add(PillTag("已禁用", DangerColor));
-        if (!string.IsNullOrWhiteSpace(item.Loader))
-            titleRow.Children.Add(PillTag(item.Loader!, ThemeColor("BrushMint", ThemeManager.Accent)));
-        text.Children.Add(titleRow);
-        text.Children.Add(new TextBlock
+            MaxWidth = 520,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        parts.DisabledTag = PillTag("已禁用", DangerColor);
+        parts.DisabledTag.Visibility = Visibility.Collapsed;
+        parts.LoaderText = new TextBlock
         {
-            Text = FormatSize(item.Size) + "  ·  " + FormatTime(item.Modified) + (string.IsNullOrWhiteSpace(item.Subtitle) ? "" : "  ·  " + item.Subtitle),
+            FontSize = 10,
+            Foreground = new SolidColorBrush(ThemeManager.Accent)
+        };
+        parts.LoaderTag = new Border
+        {
+            Padding = new Thickness(7, 2, 7, 2),
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Alpha(ThemeManager.Accent, 22)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = parts.LoaderText
+        };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        titleRow.Children.Add(parts.Title);
+        titleRow.Children.Add(parts.DisabledTag);
+        titleRow.Children.Add(parts.LoaderTag);
+
+        parts.Line2 = new TextBlock
+        {
             FontSize = 11,
             Foreground = (Brush)Application.Current.Resources["BrushTextTertiary"],
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        if (!string.IsNullOrWhiteSpace(item.Description))
+        };
+        parts.Line3 = new TextBlock
         {
-            text.Children.Add(new TextBlock
-            {
-                Text = item.Description,
-                FontSize = 11.5,
-                Foreground = (Brush)Application.Current.Resources["BrushTextSecondary"],
-                TextWrapping = TextWrapping.Wrap,
-                MaxLines = 2,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-        }
-        else if (!string.IsNullOrWhiteSpace(item.Authors))
-        {
-            text.Children.Add(new TextBlock
-            {
-                Text = "作者 " + item.Authors,
-                FontSize = 11,
-                Foreground = (Brush)Application.Current.Resources["BrushTextTertiary"]
-            });
-        }
+            FontSize = 11.5,
+            Foreground = (Brush)Application.Current.Resources["BrushTextSecondary"],
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(titleRow);
+        text.Children.Add(parts.Line2);
+        text.Children.Add(parts.Line3);
         Grid.SetColumn(text, 2);
         grid.Children.Add(text);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var details = SmallButton("详情");
-        details.Click += async (_, _) => await ShowDetailsAsync(item);
-        actions.Children.Add(details);
-        if (item.Kind == "mod")
+        parts.Details = SmallButton("详情");
+        parts.Details.Click += async (_, _) => { if (parts.Item is { } row) await ShowDetailsAsync(row); };
+        parts.Toggle = SmallButton("禁用");
+        parts.Toggle.Click += async (_, _) => await ToggleRowEnabledAsync(parts);
+        parts.Open = SmallButton("打开");
+        parts.Open.Click += (_, _) => { if (parts.Item is { } row) OpenItem(row); };
+        parts.Remove = SmallButton("删除", true);
+        parts.Remove.Click += async (_, _) => { if (parts.Item is { } row) await DeleteAsync(row); };
+        var actions = new StackPanel
         {
-            var toggle = SmallButton(item.Enabled ? "禁用" : "启用");
-            toggle.Click += async (_, _) =>
-            {
-                try
-                {
-                    if (!LumenRuntime.Library.SetEnabled(item, !item.Enabled))
-                        await MessageDialog.ShowAsync(XamlRoot, "无法切换", "目标文件已存在或源文件已消失。");
-                }
-                catch (Exception ex)
-                {
-                    await MessageDialog.ShowAsync(XamlRoot, "无法切换", ex.Message);
-                }
-                await ReloadAsync();
-            };
-            actions.Children.Add(toggle);
-        }
-        var open = SmallButton("打开");
-        open.Click += (_, _) => OpenItem(item);
-        actions.Children.Add(open);
-        var remove = SmallButton("删除", true);
-        remove.Click += async (_, _) => await DeleteAsync(item);
-        actions.Children.Add(remove);
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        actions.Children.Add(parts.Details);
+        actions.Children.Add(parts.Toggle);
+        actions.Children.Add(parts.Open);
+        actions.Children.Add(parts.Remove);
         Grid.SetColumn(actions, 3);
         grid.Children.Add(actions);
 
         card.Child = grid;
-        card.Tag = "no-motion";
+        _rowParts[card] = parts;
         Motion.Hover(card, 1.003f, 1.0f);
         return card;
+    }
+
+    /// <summary>把一条内容绑到已存在的行壳上：只换文本/图标/可见性，不重建视觉树。</summary>
+    private void BindRow(Border card, LibraryItem item)
+    {
+        _rowsBuilt++;
+        if (!_rowParts.TryGetValue(card, out var parts)) return;
+        parts.Item = item;
+        ApplyRowCheck(parts);
+        AutomationProperties.SetName(parts.Check, "选择 " + item.Title);
+
+        var icon = IconFor(item);
+        if (icon is not null)
+        {
+            parts.Mark.Background = icon;
+            parts.MarkLetter.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            parts.Mark.Background = ThemeManager.Brush("BrushAccentSoft", Alpha(ThemeManager.Accent, 0x14));
+            parts.MarkLetter.Text = LetterOf(item);
+            parts.MarkLetter.Visibility = Visibility.Visible;
+        }
+
+        parts.Title.Text = item.Title;
+        parts.DisabledTag.Visibility = item.Enabled ? Visibility.Collapsed : Visibility.Visible;
+        var loader = item.Loader;
+        var hasLoader = !string.IsNullOrWhiteSpace(loader);
+        parts.LoaderTag.Visibility = hasLoader ? Visibility.Visible : Visibility.Collapsed;
+        parts.LoaderText.Text = hasLoader ? loader! : "";
+        parts.Line2.Text = FormatSize(item.Size) + "  ·  " + FormatTime(item.Modified) +
+                           (string.IsNullOrWhiteSpace(item.Subtitle) ? "" : "  ·  " + item.Subtitle);
+        if (!string.IsNullOrWhiteSpace(item.Description))
+        {
+            parts.Line3.Text = item.Description;
+            parts.Line3.Visibility = Visibility.Visible;
+        }
+        else if (!string.IsNullOrWhiteSpace(item.Authors))
+        {
+            parts.Line3.Text = "作者 " + item.Authors;
+            parts.Line3.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            parts.Line3.Text = "";
+            parts.Line3.Visibility = Visibility.Collapsed;
+        }
+        parts.Toggle.Visibility = item.Kind == "mod" ? Visibility.Visible : Visibility.Collapsed;
+        parts.Toggle.Content = item.Enabled ? "禁用" : "启用";
+    }
+
+    private void ApplyRowCheck(RowParts parts)
+    {
+        var on = parts.Item is { } item && _selected.Contains(item.Path);
+        parts.Check.Background = on ? ThemeManager.BrushAccent : new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+        parts.Check.BorderBrush = on ? ThemeManager.BrushAccent : ThemeManager.BrushCardBorder;
+        parts.CheckGlyph.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ToggleRowSelection(RowParts parts)
+    {
+        if (parts.Item is not { } item) return;
+        if (!_selected.Remove(item.Path)) _selected.Add(item.Path);
+        ApplyRowCheck(parts);
+        UpdateSelection();
+    }
+
+    private async Task ToggleRowEnabledAsync(RowParts parts)
+    {
+        if (parts.Item is not { } item) return;
+        try
+        {
+            if (!LumenRuntime.Library.SetEnabled(item, !item.Enabled))
+                await MessageDialog.ShowAsync(XamlRoot, "无法切换", "目标文件已存在或源文件已消失。");
+        }
+        catch (Exception ex)
+        {
+            await MessageDialog.ShowAsync(XamlRoot, "无法切换", ex.Message);
+        }
+        await ReloadAsync();
+    }
+
+    private static ImageBrush? IconFor(LibraryItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.IconPath)) return null;
+        try
+        {
+            if (!File.Exists(item.IconPath)) return null;
+            return IconFor(item.IconPath!);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string LetterOf(LibraryItem item) => item.Kind switch
+    {
+        "world" => "W",
+        "resourcepack" => "R",
+        "shader" => "S",
+        _ => string.IsNullOrWhiteSpace(item.Title) ? "M" : item.Title[..1].ToUpperInvariant()
+    };
+
+    /// <summary>行壳里的固定部件：复用时不重新查树，直接拿引用改数据。</summary>
+    private sealed class RowParts
+    {
+        public LibraryItem? Item;
+        public Button Check = null!;
+        public FontIcon CheckGlyph = null!;
+        public Border Mark = null!;
+        public TextBlock MarkLetter = null!;
+        public TextBlock Title = null!;
+        public Border DisabledTag = null!;
+        public Border LoaderTag = null!;
+        public TextBlock LoaderText = null!;
+        public TextBlock Line2 = null!;
+        public TextBlock Line3 = null!;
+        public Button Details = null!;
+        public Button Toggle = null!;
+        public Button Open = null!;
+        public Button Remove = null!;
+    }
+    private static readonly Dictionary<string, ImageBrush> IconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 模组图标按路径复用同一个 ImageBrush（而不只是 BitmapImage）。每次进库都新建
+    /// ImageBrush 会在原生层为同一张图重复建合成刷和事件，几十行累起来就是每次几十个句柄。
+    /// </summary>
+    private static ImageBrush? IconFor(string path)
+    {
+        if (IconCache.TryGetValue(path, out var cached)) return cached;
+        try
+        {
+            var brush = new ImageBrush
+            {
+                // 图标只显示 42px，按 2 倍解码就够了：整包图标解码是进库时卡顿的大头。
+                ImageSource = new BitmapImage(new Uri("file:///" + path.Replace('\\', '/')))
+                {
+                    DecodePixelWidth = 84,
+                    DecodePixelType = DecodePixelType.Logical
+                },
+                Stretch = Stretch.UniformToFill
+            };
+            // 省内存模式把图标缓存压到 64 张（每张按 84px 解码，约 28 KB），来回翻库时会重建。
+            if (IconCache.Count > (LumenRuntime.Settings.Settings.MemorySaver ? 64 : 192)) IconCache.Clear();
+            IconCache[path] = brush;
+            return brush;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static Border BuildMark(LibraryItem item)
@@ -480,17 +732,12 @@ public sealed partial class LibraryPage : Page
         {
             try
             {
-                host.Background = new ImageBrush
+                var brush = IconFor(item.IconPath!);
+                if (brush is not null)
                 {
-                    // 图标只显示 42px，按 2 倍解码就够了：整包图标解码是进库时卡顿的大头。
-                    ImageSource = new BitmapImage(new Uri("file:///" + item.IconPath!.Replace('\\', '/')))
-                    {
-                        DecodePixelWidth = 84,
-                        DecodePixelType = DecodePixelType.Logical
-                    },
-                    Stretch = Stretch.UniformToFill
-                };
-                return host;
+                    host.Background = brush;
+                    return host;
+                }
             }
             catch { }
         }
@@ -521,6 +768,54 @@ public sealed partial class LibraryPage : Page
         Child = new TextBlock { Text = text, FontSize = 10, Foreground = new SolidColorBrush(color) }
     };
 
+    /// <summary>
+    /// 行内选择框用轻量 Border 自绘，不用 CheckBox：库页每次进入会 realize 几十行，
+    /// 原生 CheckBox 的视觉状态/指针事件会在原生层留下几十个 Event 句柄，反复进出库页
+    /// 句柄只涨不降。Border + Tapped 只有一次命中测试，离开页面随视觉树一起释放。
+    /// </summary>
+    private Button BuildRowCheck(LibraryItem item)
+    {
+        var glyph = new FontIcon
+        {
+            Glyph = "\uE73E",
+            FontSize = 10,
+            Foreground = ThemeManager.Brush("BrushOnAccent", Color.FromArgb(0xFF, 0, 0, 0))
+        };
+        var box = new Button
+        {
+            Width = 20,
+            Height = 20,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+            BorderBrush = ThemeManager.BrushCardBorder,
+            Content = glyph,
+            Tag = item
+        };
+        AutomationProperties.SetName(box, "选择 " + item.Title);
+        void Apply(bool on)
+        {
+            box.Background = on ? ThemeManager.BrushAccent : new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            box.BorderBrush = on ? ThemeManager.BrushAccent : ThemeManager.BrushCardBorder;
+            glyph.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Apply(_selected.Contains(item.Path));
+        box.Click += (_, _) =>
+        {
+            var now = !_selected.Contains(item.Path);
+            if (now) _selected.Add(item.Path); else _selected.Remove(item.Path);
+            Apply(now);
+            UpdateSelection();
+        };
+        return box;
+    }
+
     private void SetSelected(LibraryItem item, bool selected)
     {
         if (selected) _selected.Add(item.Path); else _selected.Remove(item.Path);
@@ -530,10 +825,11 @@ public sealed partial class LibraryPage : Page
     private void UpdateSelection()
     {
         var items = CurrentItems();
-        _bulkGuard = true;
-        SelectAllCheck.IsChecked = items.Count > 0 && items.All(item => _selected.Contains(item.Path));
-        SelectAllCheck.IsEnabled = items.Count > 0;
-        _bulkGuard = false;
+        var all = items.Count > 0 && items.All(item => _selected.Contains(item.Path));
+        SelectAllBox.IsEnabled = items.Count > 0;
+        SelectAllBox.Background = all ? ThemeManager.BrushAccent : new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+        SelectAllBox.BorderBrush = all ? ThemeManager.BrushAccent : ThemeManager.BrushCardBorder;
+        SelectAllGlyph.Visibility = all ? Visibility.Visible : Visibility.Collapsed;
         SelectionText.Text = _selected.Count == 0 ? "全选" : "已选 " + _selected.Count + " 项";
         var has = _selected.Count > 0;
         BatchEnableButton.IsEnabled = has && _kind == "mod";
@@ -542,15 +838,17 @@ public sealed partial class LibraryPage : Page
         BatchDeleteButton.IsEnabled = has;
     }
 
-    private async void SelectAll_Changed(object sender, RoutedEventArgs e)
+    private async void SelectAll_Click(object sender, RoutedEventArgs e)
     {
-        if (_bulkGuard) return;
-        var check = SelectAllCheck.IsChecked == true;
+        var items = CurrentItems();
+        var check = _selected.Count != items.Count || _selected.Count == 0;
         _selected.Clear();
         if (check)
-            foreach (var item in CurrentItems()) _selected.Add(item.Path);
-        // Rebuild checkboxes without rescanning disk.
-        await RenderAsync(++_renderVersion);
+            foreach (var item in items) _selected.Add(item.Path);
+        // 只改勾选状态：更新已实装的行 + 顶部计数，不重建整表（以前这里会重新渲染并重播入场）。
+        UpdateSelection();
+        ItemList.RefreshRealized();
+        await Task.CompletedTask;
     }
 
     private List<LibraryItem> SelectedItems() => CurrentItems().Where(item => _selected.Contains(item.Path)).ToList();
@@ -637,18 +935,27 @@ public sealed partial class LibraryPage : Page
 
     private async Task ShowDetailsAsync(LibraryItem item)
     {
+        if (item.Kind == "world")
+        {
+            // 世界没有 jar 详情：直接打开所在的存档目录。
+            OpenItem(item);
+            return;
+        }
+
         if (item.Kind == "mod")
         {
             ModrinthVersion? version = null;
             GlassModal? busy = null;
             try
             {
-                if (!string.IsNullOrWhiteSpace(item.Sha1))
+                // 指纹改成按需算：扫描阶段不再读一遍整个 jar，只有打开详情才花这一下。
+                var sha1 = LumenRuntime.Library.Sha1Of(item);
+                if (!string.IsNullOrWhiteSpace(sha1))
                 {
                     busy = GlassModal.Show("识别模组", "正在向 Modrinth 匹配文件指纹…", 430);
                     busy.HideButtons();
                     busy.SetBusy(true);
-                    version = await LumenRuntime.Modrinth.LookupByHashAsync(item.Sha1);
+                    version = await LumenRuntime.Modrinth.LookupByHashAsync(sha1);
                 }
             }
             catch (Exception ex)
@@ -731,7 +1038,7 @@ public sealed partial class LibraryPage : Page
         Line("格式", item.PackFormat > 0 ? "pack_format " + item.PackFormat : null);
         Line("大小", FormatSize(item.Size));
         Line("修改", FormatTime(item.Modified));
-        Line("SHA1", item.Sha1);
+        Line("SHA1", LumenRuntime.Library.Sha1Of(item));
         Line("路径", item.Path);
         if (!string.IsNullOrWhiteSpace(item.Description))
         {

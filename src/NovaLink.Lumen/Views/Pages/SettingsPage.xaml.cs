@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -31,14 +31,16 @@ public sealed partial class SettingsPage : Page
     private bool _ready;
     private bool _syncIsolation;
     private bool _syncInGamePerformance;
+    private bool _syncDebugOverlay;
+    private bool _syncButtonShape;
     private bool _syncAccent;
-    private bool _syncMusic;
-    private bool _glassScanRunning;
-    private int _glassScanToken;
 
     public SettingsPage()
     {
         InitializeComponent();
+
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
         Loaded += SettingsPage_Loaded;
         Unloaded += SettingsPage_Unloaded;
         _ready = true;
@@ -62,6 +64,9 @@ public sealed partial class SettingsPage : Page
         SyncDownloadThreads();
         SyncIsolation();
         SyncInGamePerformance();
+        SyncDebugOverlay();
+        SyncButtonShape();
+
         // 实验性功能：插件默认关闭，开关初值与「插件」分类的显隐都在这里定一次。
         SyncExperimental();
         SyncAi();
@@ -78,182 +83,12 @@ public sealed partial class SettingsPage : Page
 
     private void Accounts_Changed(object? sender, EventArgs e) => ReloadAccounts();
 
-    // 扫描动画的分步文案：检测本身几十毫秒，这里按 4 步放慢到约 1.4 秒，让用户看清在测什么。
-    private static readonly string[] GlassScanSteps =
-    {
-        "正在检测处理器…",
-        "正在检测显卡…",
-        "正在检测内存…",
-        "正在计算挡位…"
-    };
-
-    private async void GlassPreset_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_ready || sender is not Button button || button.Tag is not string tag) return;
-        await SelectGlassPresetAsync(GlassPresets.Parse(tag));
-    }
-
-    private async void GlassRescan_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_ready) return;
-        await SelectGlassPresetAsync(GlassPreset.Auto);
-    }
-
-    private async Task SelectGlassPresetAsync(GlassPreset preset)
-    {
-        // 手动挡位立刻生效，顺手掐掉还在跑的扫描（token 变化后旧扫描回来什么也不做）。
-        if (preset != GlassPreset.Auto)
-        {
-            _glassScanToken++;
-            _glassScanRunning = false;
-            GlassScanRing.IsActive = false;
-            GlassScanPanel.Visibility = Visibility.Collapsed;
-            GlassRescanButton.IsEnabled = true;
-            ApplyGlassPreset(preset);
-            return;
-        }
-
-        await RunGlassScanAsync();
-    }
-
-    /// <summary>把挡位同时写到玻璃、设置与胶囊上；auto 用当前检测结果，其余用固定档。</summary>
-    private void ApplyGlassPreset(GlassPreset preset)
-    {
-        var quality = LumenRuntime.ApplyGlassProfile(preset, LumenRuntime.Hardware);
-        ApplyGlassQualityToBackdrop(quality);
-        LumenRuntime.Settings.Settings.GlassQuality = GlassPresets.ToSetting(preset);
-        LumenRuntime.Settings.Save();
-        RenderGlassPreset(preset);
-        ShowGlassHint(preset);
-    }
-
-    private void ApplyGlassQualityToBackdrop(GlassQuality quality)
-    {
-        if (ShellPage.Current?.GlassBackdrop is { } backdrop) backdrop.Glass.Quality = quality;
-    }
-
-    /// <summary>
-    /// 选「自动」或点「重新检测」：后台线程读一次硬件（不到 300ms），前台按分步文案滚动约 1.4 秒，
-    /// 完成后应用推荐挡位、把结果 chip 摆出来，并把设置写成 auto（下次启动接着自动检测）。
-    /// </summary>
-    private async Task RunGlassScanAsync()
-    {
-        if (_glassScanRunning) return;
-        var token = ++_glassScanToken;
-        _glassScanRunning = true;
-
-        RenderGlassPreset(GlassPreset.Auto);
-        GlassResultChip.Visibility = Visibility.Collapsed;
-        GlassScanPanel.Visibility = Visibility.Visible;
-        GlassScanDetail.Text = "只读取本地配置，大约 1 秒。";
-        GlassScanRing.IsActive = true;
-        GlassRescanButton.IsEnabled = false;
-
-        HardwareReport? report = null;
-        try
-        {
-            var detect = Task.Run(() => HardwareProfile.Detect());
-            for (var i = 0; i < GlassScanSteps.Length; i++)
-            {
-                if (token != _glassScanToken) return;
-                GlassScanStep.Text = GlassScanSteps[i];
-                await Task.WhenAll(detect, Task.Delay(i == 0 ? 380 : 340));
-            }
-
-            report = await detect;
-        }
-        catch
-        {
-            // 检测失败不弹错误：按平衡档继续，界面上只说「没成功」。
-            report = null;
-        }
-
-        if (token != _glassScanToken) return;
-
-        _glassScanRunning = false;
-        GlassScanRing.IsActive = false;
-        GlassScanPanel.Visibility = Visibility.Collapsed;
-        GlassRescanButton.IsEnabled = true;
-
-        var quality = LumenRuntime.ApplyDetectedHardware(report);
-        ApplyGlassQualityToBackdrop(quality);
-        LumenRuntime.Settings.Settings.GlassQuality = GlassPresets.ToSetting(GlassPreset.Auto);
-        LumenRuntime.Settings.Save();
-
-        GlassResultText.Text = report is null
-            ? "自动检测没成功，已按平衡档运行"
-            : "已选择：" + report.TierLabel + "（" + report.Summary + "）";
-        GlassResultChip.Visibility = Visibility.Visible;
-        GlassQualityHint.Text = report is null
-            ? "自动 · 下次启动会再试一次，也可以手动选一个挡位"
-            : "自动 · 每次启动都会重新检测；点左侧挡位可以固定下来";
-        UpdatePerfText();
-    }
-
-    /// <summary>胶囊选中态：选中用强调色底 + 深色字，未选中透明底 + 次级字。</summary>
-    private void RenderGlassPreset(GlassPreset preset)
-    {
-        var accent = (Brush)Application.Current.Resources["BrushAccent"];
-        var onAccent = (Brush)Application.Current.Resources["BrushOnAccent"];
-        var idle = (Brush)Application.Current.Resources["BrushTextSecondary"];
-        var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        var buttons = new (Button Button, GlassPreset Preset)[]
-        {
-            (GlassPresetAuto, GlassPreset.Auto),
-            (GlassPresetHigh, GlassPreset.High),
-            (GlassPresetBalanced, GlassPreset.Balanced),
-            (GlassPresetPerformance, GlassPreset.Performance),
-            (GlassPresetOff, GlassPreset.Off)
-        };
-        foreach (var (button, value) in buttons)
-        {
-            var selected = value == preset;
-            button.Background = selected ? accent : clear;
-            button.Foreground = selected ? onAccent : idle;
-            button.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        }
-    }
-
-    private void ShowGlassHint(GlassPreset preset)
-    {
-        if (GlassQualityHint is null) return;
-        GlassQualityHint.Text = preset switch
-        {
-            GlassPreset.Auto => "自动 · 启动时按当前硬件选择挡位，也可以随时重新检测",
-            GlassPreset.High => "质量 · 全采样，边缘高光与扫光最细腻",
-            GlassPreset.Balanced => "平衡 · 0.70 采样，画面与占用兼顾",
-            GlassPreset.Performance => "性能 · 0.55 采样，优先保证帧率",
-            _ => "已关闭 · 只保留背景星空"
-        };
-        if (preset != GlassPreset.Auto) GlassResultChip.Visibility = Visibility.Collapsed;
-    }
-
     private void UpdatePerfText()
     {
         if (PerfText is null) return;
         PerfText.Text = LumenRuntime.Hardware is { } report
             ? "硬件：" + report.Summary + " · 当前 " + report.TierLabel + " · 目标 60 FPS"
             : "自适应渲染 · 未做硬件检测 · 目标 60 FPS";
-    }
-
-    private void GlassSlider_Changed(object sender, RangeBaseValueChangedEventArgs e)
-    {
-        if (!_ready) return;
-        if (sender is not Slider slider || slider.Tag is not string field) return;
-        if (ShellPage.Current?.GlassBackdrop is not { } backdrop) return;
-        var glass = backdrop.Glass;
-        var value = Math.Round(e.NewValue, 2);
-        switch (field)
-        {
-            case "FresnelFactor":
-                glass.FresnelFactor = value;
-                FresnelValue.Text = value.ToString("0.00");
-                break;
-            case "GlareFactor":
-                glass.GlareFactor = value;
-                GlareValue.Text = value.ToString("0.00");
-                break;
-        }
     }
 
     private void SyncTheme()
@@ -265,7 +100,6 @@ public sealed partial class SettingsPage : Page
         if (ThemeDot is not null)
             ThemeDot.Fill = (Brush)Application.Current.Resources[light ? "BrushViolet" : "BrushMint"];
     }
-
     private void Theme_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_ready) return;
@@ -373,101 +207,8 @@ public sealed partial class SettingsPage : Page
             BackgroundHint.Text = s.BackgroundKind == "default"
                 ? "图片和视频都只保存在本地，不会上传。"
                 : "当前背景会在启动时自动恢复；切换主题不会覆盖它。";
-
-        _syncMusic = true;
-        try
-        {
-            if (MusicModeCombo is not null)
-                MusicModeCombo.SelectedIndex = s.MusicMode switch { "one" => 0, "shuffle" => 2, _ => 1 };
-            if (MusicVolumeSlider is not null)
-                MusicVolumeSlider.Value = Math.Clamp(s.MusicVolume, 0, 1);
-            if (MusicVolumeText is not null)
-                MusicVolumeText.Text = (int)Math.Round(Math.Clamp(s.MusicVolume, 0, 1) * 100) + "%";
-            if (MusicHint is not null)
-                MusicHint.Text = s.MusicTracks.Count == 0 ? "未导入音乐" : s.MusicTracks.Count + " 首 · " + Controls.BackgroundMusicService.ModeLabel(s.MusicMode);
-            if (MusicRememberSwitch is not null)
-                MusicRememberSwitch.IsOn = s.MusicRememberPosition;
-            if (MusicAutoplaySwitch is not null)
-                MusicAutoplaySwitch.IsOn = s.MusicAutoplay;
-            RebuildMusicList();
-        }
-        finally
-        {
-            _syncMusic = false;
-        }
     }
 
-    private void RebuildMusicList()
-    {
-        if (MusicListPanel is null) return;
-        MusicListPanel.Children.Clear();
-        var tracks = LumenRuntime.Settings.Settings.MusicTracks;
-        if (tracks.Count == 0)
-        {
-            MusicListPanel.Children.Add(new TextBlock
-            {
-                Text = "还没有导入音乐。",
-                FontSize = 11.5,
-                Foreground = (Brush)Application.Current.Resources["BrushTextTertiary"]
-            });
-            return;
-        }
-        for (var i = 0; i < tracks.Count; i++)
-        {
-            var index = i;
-            var path = tracks[i];
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(10, 6, 8, 6) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(new TextBlock
-            {
-                Text = Path.GetFileNameWithoutExtension(path),
-                FontSize = 12,
-                Foreground = (Brush)Application.Current.Resources["BrushTextSecondary"],
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            var play = new Button
-            {
-                Content = "播放",
-                Height = 28,
-                Padding = new Thickness(10, 0, 10, 0),
-                Style = (Style)Application.Current.Resources["GhostButton"]
-            };
-            play.Click += (_, _) =>
-            {
-                ShellPage.Current?.Music.PlayIndex(index);
-            };
-            Grid.SetColumn(play, 1);
-            row.Children.Add(play);
-            var remove = new Button
-            {
-                Content = "移除",
-                Height = 28,
-                Padding = new Thickness(10, 0, 10, 0),
-                Style = (Style)Application.Current.Resources["GhostButton"]
-            };
-            remove.Click += (_, _) =>
-            {
-                var list = LumenRuntime.Settings.Settings.MusicTracks;
-                if (index >= 0 && index < list.Count) list.RemoveAt(index);
-                LumenRuntime.Settings.Save();
-                ShellPage.Current?.ApplyBackgroundAndMusic();
-                SyncBackgroundMusic();
-            };
-            Grid.SetColumn(remove, 2);
-            row.Children.Add(remove);
-            MusicListPanel.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(9),
-                Background = (Brush)Application.Current.Resources["BrushFillSubtle"],
-                BorderBrush = (Brush)Application.Current.Resources["BrushBorderSubtle"],
-                BorderThickness = new Thickness(1),
-                Child = row
-            });
-        }
-    }
 
     private async void BackgroundImage_Click(object sender, RoutedEventArgs e)
         => await PickBackgroundAsync(false);
@@ -531,78 +272,6 @@ public sealed partial class SettingsPage : Page
         SyncBackgroundMusic();
     }
 
-    private async void ImportMusic_Click(object sender, RoutedEventArgs e)
-    {
-        if (MainWindow.Current is null) return;
-        try
-        {
-            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
-            foreach (var ext in new[] { ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".wma" })
-                picker.FileTypeFilter.Add(ext);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Current));
-            var files = await picker.PickMultipleFilesAsync();
-            if (files is null || files.Count == 0) return;
-            var list = LumenRuntime.Settings.Settings.MusicTracks;
-            foreach (var file in files)
-            {
-                if (!list.Any(p => string.Equals(p, file.Path, StringComparison.OrdinalIgnoreCase)))
-                    list.Add(file.Path);
-            }
-            LumenRuntime.Settings.Save();
-            ShellPage.Current?.ApplyBackgroundAndMusic();
-            if (ShellPage.Current is { } shell && shell.Music.HasTracks && !shell.Music.IsPlaying)
-                shell.Music.PlayIndex(0);
-            SyncBackgroundMusic();
-        }
-        catch (Exception ex)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "无法导入音乐", ex.Message);
-        }
-    }
-
-    private void MusicMode_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_syncMusic || !_ready) return;
-        if (MusicModeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
-        LumenRuntime.Settings.Settings.MusicMode = mode;
-        LumenRuntime.Settings.Save();
-        ShellPage.Current?.Music.SetMode(mode);
-        if (MusicHint is not null)
-            MusicHint.Text = LumenRuntime.Settings.Settings.MusicTracks.Count + " 首 · " + Controls.BackgroundMusicService.ModeLabel(mode);
-    }
-
-    private void MusicVolume_Changed(object sender, RangeBaseValueChangedEventArgs e)
-    {
-        if (_syncMusic || !_ready) return;
-        var volume = Math.Clamp(e.NewValue, 0, 1);
-        LumenRuntime.Settings.Settings.MusicVolume = volume;
-        LumenRuntime.Settings.Save();
-        if (ShellPage.Current is { } shell) shell.Music.Volume = volume;
-        if (MusicVolumeText is not null) MusicVolumeText.Text = (int)Math.Round(volume * 100) + "%";
-    }
-
-    private void MusicRemember_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_syncMusic || !_ready) return;
-        LumenRuntime.Settings.Settings.MusicRememberPosition = MusicRememberSwitch.IsOn;
-        LumenRuntime.Settings.Save();
-    }
-
-    private void MusicAutoplay_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_syncMusic || !_ready) return;
-        LumenRuntime.Settings.Settings.MusicAutoplay = MusicAutoplaySwitch.IsOn;
-        LumenRuntime.Settings.Save();
-    }
-
-    private void MusicClear_Click(object sender, RoutedEventArgs e)
-    {
-        LumenRuntime.Settings.Settings.MusicTracks.Clear();
-        LumenRuntime.Settings.Save();
-        ShellPage.Current?.ApplyBackgroundAndMusic();
-        SyncBackgroundMusic();
-    }
-
     private void SyncDownloadThreads()
     {
         var threads = Math.Clamp(LumenRuntime.Settings.Settings.DownloadThreads, 2, 8);
@@ -622,28 +291,7 @@ public sealed partial class SettingsPage : Page
         if (DownloadThreadsHint is not null) DownloadThreadsHint.Text = "并行分片 · 当前 " + threads + " 线程";
     }
 
-    private void SyncGlassControls()
-    {
-        // 玻璃参数回显：挡位以设置里的字符串为准；auto 时直接用启动链算好的检测结果，
-        // 打开设置页不再重新扫一遍硬件，只把已有的结论摆出来。
-        if (ShellPage.Current?.GlassBackdrop is { } backdrop)
-        {
-            FresnelValue.Text = backdrop.Glass.FresnelFactor.ToString("0.00");
-            GlareValue.Text = backdrop.Glass.GlareFactor.ToString("0.00");
-        }
-
-        var preset = GlassPresets.Parse(LumenRuntime.Settings.Settings.GlassQuality);
-        RenderGlassPreset(preset);
-        ApplyGlassQualityToBackdrop(LumenRuntime.ApplyGlassProfile(preset, LumenRuntime.Hardware));
-        ShowGlassHint(preset);
-
-        if (preset == GlassPreset.Auto && LumenRuntime.Hardware is { } report)
-        {
-            GlassResultText.Text = "已选择：" + report.TierLabel + "（" + report.Summary + "）";
-            GlassResultChip.Visibility = Visibility.Visible;
-        }
-        UpdatePerfText();
-    }
+    private void SyncGlassControls() => UpdatePerfText();
 
     private void Category_Click(object sender, RoutedEventArgs e)
     {
@@ -680,6 +328,43 @@ public sealed partial class SettingsPage : Page
         LumenRuntime.Settings.Save();
         // 重新开启后提示条按条件自动收起，但回退次数保留：下次再崩溃能继续累加。
         RefreshInGamePerformanceRollback();
+    }
+
+    /// <summary>调试浮层：开关状态回显（F9 关掉后回到本页也一致）并即时应用。</summary>
+    private void SyncDebugOverlay()
+    {
+        _syncDebugOverlay = true;
+        var on = LumenRuntime.Settings.Settings.ShowDebugOverlay
+                 || (MainWindow.Current?.DebugOverlayVisible ?? false);
+        DebugOverlaySwitch.IsOn = on;
+        _syncDebugOverlay = false;
+        MainWindow.Current?.SetDebugOverlay(on);
+    }
+
+    private void DebugOverlay_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncDebugOverlay || !_ready) return;
+        var on = DebugOverlaySwitch.IsOn;
+        LumenRuntime.Settings.Settings.ShowDebugOverlay = on;
+        LumenRuntime.Settings.Save();
+        MainWindow.Current?.SetDebugOverlay(on);
+    }
+
+    /// <summary>按钮形状：胶囊 / 圆角矩形。样式里的圆角是静态资源，只能给实例重新赋值。</summary>
+    private void SyncButtonShape()
+    {
+        _syncButtonShape = true;
+        PillButtonsSwitch.IsOn = LumenRuntime.Settings.Settings.PillButtons;
+        _syncButtonShape = false;
+    }
+
+    private void PillButtons_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncButtonShape || !_ready) return;
+        var pill = PillButtonsSwitch.IsOn;
+        LumenRuntime.Settings.Settings.PillButtons = pill;
+        LumenRuntime.Settings.Save();
+        if (MainWindow.Current?.Content is FrameworkElement root) ThemeManager.ApplyButtonShape(root);
     }
 
     /// <summary>回退提示只在「开关当前是关的」且确实发生过自动回退时出现。</summary>
@@ -754,6 +439,7 @@ public sealed partial class SettingsPage : Page
             BorderBrush = (Brush)Application.Current.Resources[selected ? "BrushMint" : "BrushBorderSubtle"],
             BorderThickness = new Thickness(selected ? 1.5 : 1)
         };
+        GlassPanes.Watch(row);
         AutomationProperties.SetAutomationId(row, "AiModel_" + providerId.Replace(":", "_"));
         AutomationProperties.SetName(row, name);
         row.Tapped += AiModelRow_Tapped;
@@ -1013,6 +699,7 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+
     private void ShowPanel(string tag)
     {
         // 实验性功能关闭时「插件」页不存在；任何指向它的调用（含重启前残留的偏好）都落到「实验性」页。
@@ -1023,8 +710,8 @@ public sealed partial class SettingsPage : Page
         var active = tag switch
         {
             "game" => (FrameworkElement)GamePanel,
-            "plugins" => PluginsPanel,
             "appearance" => AppearancePanel,
+            "plugins" => PluginsPanel,
             "experimental" => ExperimentalPanel,
             "ai" => AiPanel,
             "about" => AboutPanel,
@@ -1091,6 +778,7 @@ public sealed partial class SettingsPage : Page
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(12, 10, 10, 10)
         };
+        GlassPanes.Watch(card);
 
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1148,12 +836,6 @@ public sealed partial class SettingsPage : Page
                 if (await SkinDialog.ShowAsync(XamlRoot, account.Id)) ReloadAccounts();
             };
             actions.Children.Add(skin);
-        }
-        if (account.Type == "NovaLink · Microsoft" || account.Type == "NovaLink")
-        {
-            var bind = SmallButton(account.HasMicrosoft ? "解绑 Microsoft" : "绑定 Microsoft");
-            bind.Click += async (_, _) => await ToggleBindAsync(account);
-            actions.Children.Add(bind);
         }
         var remove = SmallButton("删除");
         remove.Foreground = (Brush)Application.Current.Resources["BrushDanger"];
@@ -1262,34 +944,6 @@ public sealed partial class SettingsPage : Page
         ReloadAccounts();
     }
 
-    private async Task ToggleBindAsync(AccountPublic publicAccount)
-    {
-        var account = LumenRuntime.Settings.Find(publicAccount.Id);
-        if (account is null) return;
-        try
-        {
-            if (account.Microsoft is not null)
-            {
-                await LumenRuntime.Accounts.UnbindMicrosoftAsync(account);
-                ReloadAccounts();
-                return;
-            }
-            var code = await MicrosoftLoginWindow.ShowAsync();
-            if (string.IsNullOrWhiteSpace(code)) return;
-            await LumenRuntime.Microsoft.CompleteLoginAsync(code);
-            var microsoft = LumenRuntime.Accounts.Selected;
-            if (microsoft is null || microsoft.Type != "microsoft") throw new InvalidOperationException("没有取得本地 Microsoft 账户");
-            await LumenRuntime.Accounts.BindMicrosoftAsync(account, microsoft);
-            LumenRuntime.Accounts.Select(account.Id);
-            ReloadAccounts();
-            await MessageDialog.ShowAsync(XamlRoot, "绑定成功", "NovaLink 账户现在使用 " + microsoft.Name + " 的 Minecraft 档案。");
-        }
-        catch (Exception ex)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "绑定失败", ex.Message);
-        }
-    }
-
     private async void AddOffline_Click(object sender, RoutedEventArgs e)
     {
         var name = await OfflineAccountDialog.ShowAsync(XamlRoot);
@@ -1323,12 +977,6 @@ public sealed partial class SettingsPage : Page
         ReloadAccounts();
         await MessageDialog.ShowAsync(XamlRoot, "LittleSkin 已登录",
             account.Name + " 已添加为启动账户，皮肤与头像已保存到本地。");
-    }
-
-    private async void AddNovalink_Click(object sender, RoutedEventArgs e)
-    {
-        var account = await NovalinkLoginDialog.ShowAsync(XamlRoot);
-        if (account is not null) ReloadAccounts();
     }
 
     private async void ChangeRoot_Click(object sender, RoutedEventArgs e)

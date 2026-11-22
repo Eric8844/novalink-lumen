@@ -156,8 +156,8 @@ public static class SegmentedSwitch
 
     /// <summary>
     /// 按钮换成「圆角底 + 内容 + 悬停纱」的最小模板：底色只认 TemplateBinding.Background。
-    /// 圆角按高度的一半算（以前写 999：WinUI 不会把圆角夹到短边一半，填充会溢出按钮边界，
-    /// 相邻按钮的巨大椭圆互相压住，就是用户看到的「穿过 + 圆很难看」）。
+    /// 圆角固定 11px，跟 GlassChoice / GhostButton 的 11~12px 圆角一致；不再按高度一半算胶囊，
+    /// 否则并排的 chip 会变成互相压住的椭圆。
     /// </summary>
     private static void PrepareButton(Button button)
     {
@@ -165,14 +165,7 @@ public static class SegmentedSwitch
         button.Background = TransparentBrush;
         button.BorderBrush = TransparentBrush;
         button.BorderThickness = new Thickness(1);
-        button.CornerRadius = new CornerRadius(17);
-        button.SizeChanged += (_, args) =>
-        {
-            if (args.NewSize.Height <= 0) return;
-            var radius = Math.Max(8, args.NewSize.Height / 2);
-            if (Math.Abs(button.CornerRadius.TopLeft - radius) > 0.4)
-                button.CornerRadius = new CornerRadius(radius);
-        };
+        button.CornerRadius = new CornerRadius(11);
         button.HorizontalContentAlignment = HorizontalAlignment.Center;
         button.VerticalContentAlignment = VerticalAlignment.Center;
 

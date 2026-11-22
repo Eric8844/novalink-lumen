@@ -21,21 +21,41 @@ public static class ProgressDialog
     private static bool _open;
 
     private static readonly Color Mint = Color.FromArgb(0xFF, 0x7C, 0xEB, 0xD6);
-    private static readonly Color Text = Color.FromArgb(0xFF, 0xF3, 0xF7, 0xFE);
-    private static readonly Color Muted = Color.FromArgb(0xFF, 0x91, 0xA0, 0xB8);
-    private static readonly Color Faint = Color.FromArgb(0xFF, 0x6E, 0x7E, 0x95);
+    // 这套颜色原本是写死的深色主题色（白字 + 白色半透明描边），浅色模式下会变成「白底白字」，
+    // 所以现在全部按当前主题取色：浅色用深灰字 + 深色描边，深色保持原来的冷白。
+    private static bool Light => NovaLink.Lumen.ThemeManager.IsLight;
+    private static Color Text => Light ? Color.FromArgb(0xFF, 0x12, 0x1B, 0x27) : Color.FromArgb(0xFF, 0xF3, 0xF7, 0xFE);
+    private static Color Muted => Light ? Color.FromArgb(0xFF, 0x3E, 0x4F, 0x63) : Color.FromArgb(0xFF, 0x91, 0xA0, 0xB8);
+    private static Color Faint => Light ? Color.FromArgb(0xFF, 0x5B, 0x6D, 0x82) : Color.FromArgb(0xFF, 0x6E, 0x7E, 0x95);
+    private static Color Hairline(byte alpha) => Light
+        ? Color.FromArgb(alpha, 0x12, 0x1B, 0x27)
+        : Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
+    private static Color PanelFill => Light
+        ? Color.FromArgb(0x0F, 0x12, 0x1B, 0x27)
+        : Color.FromArgb(0x30, 0x05, 0x0A, 0x14);
 
-    public static void Close() => _modal?.Close();
+    public static void Close()
+    {
+        // 先复位再关：之前这里只写 _modal?.Close()，一旦 _modal 提前变 null（Show 中途抛异常、
+        // 或被别的弹窗顶掉），_open 会一直停在 true —— 结果就是「关不掉，而且再也打不开」。
+        _open = false;
+        var modal = _modal;
+        _modal = null;
+        try { modal?.Close(); }
+        catch (Exception ex) { NovaLink.Lumen.Services.AppLog.Warn("ui", "关闭进度显示失败：" + ex.Message); }
+    }
 
     public static void Show()
     {
         if (_open || GlassModal.Current is { IsClosed: false }) return;
-        _open = true;
-        var modal = GlassModal.Show("进度显示",
-            "下载、安装与启动都汇总在这里。完成后小窗会自动隐藏。", 860);
-        _modal = modal;
-        modal.HideButtons();
-        modal.SetCloseAllowed(true);
+        try
+        {
+            var modal = GlassModal.Show("进度显示",
+                "下载、安装与启动都汇总在这里。完成后小窗会自动隐藏。", 860);
+            _modal = modal;
+            _open = true;
+            modal.HideButtons();
+            modal.SetCloseAllowed(true);
 
         var layout = new Grid { ColumnSpacing = 18, Height = 470 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(228) });
@@ -50,8 +70,8 @@ public static class ProgressDialog
         };
         var left = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(0x30, 0x05, 0x0A, 0x14)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(PanelFill),
+            BorderBrush = new SolidColorBrush(Hairline(0x18)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(10, 10, 8, 10),
@@ -79,9 +99,9 @@ public static class ProgressDialog
         {
             Content = "退出进度显示", Height = 38, Padding = new Thickness(18, 0, 18, 0),
             CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(Hairline(0x14)),
             Foreground = new SolidColorBrush(Text),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Hairline(0x1F)),
             BorderThickness = new Thickness(1)
         };
         exit.Click += (_, _) => modal.Close();
@@ -114,13 +134,31 @@ public static class ProgressDialog
             _stopButton = null;
         };
         Refresh();
+        }
+        catch (Exception ex)
+        {
+            // 弹窗构造中途失败时一定要把状态复位，否则 _open 卡在 true，之后既关不掉也打不开。
+            _open = false;
+            _modal = null;
+            NovaLink.Lumen.Services.AppLog.Warn("ui", "打开进度显示失败：" + ex.Message);
+        }
     }
 
     private static void OnChanged()
     {
         var dispatcher = _modal?.Body.DispatcherQueue;
         if (dispatcher is null) return;
-        dispatcher.TryEnqueue(Refresh);
+        dispatcher.TryEnqueue(() =>
+        {
+            // 没有进行中的任务就自动收起：任务结束（启动完毕 / 游戏退出）后，
+            // 这个浮层不该继续留在屏幕上，也不该出现「关不掉」的状态。
+            if (ProgressCenter.Aggregate().Count == 0)
+            {
+                Close();
+                return;
+            }
+            Refresh();
+        });
     }
 
     private static void Refresh()
@@ -193,7 +231,7 @@ public static class ProgressDialog
             {
                 ProgressStatus.Done => Color.FromArgb(0x28, 0x7C, 0xEB, 0xD6),
                 ProgressStatus.Failed => Color.FromArgb(0x28, 0xFF, 0x6B, 0x6B),
-                _ => Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)
+                _ => Hairline(0x1C)
             }),
             Child = new FontIcon
             {
@@ -249,7 +287,7 @@ public static class ProgressDialog
                 : Color.FromArgb(0x00, 0x00, 0x00, 0)),
             BorderBrush = new SolidColorBrush(ProgressCenter.Selected?.Id == task.Id
                 ? Color.FromArgb(0x55, 0x7C, 0xEB, 0xD6)
-                : Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF)),
+                : Hairline(0x00)),
             BorderThickness = new Thickness(1)
         };
         row.Click += (_, _) => { ProgressCenter.Select(task.Id); Refresh(); };
@@ -321,7 +359,7 @@ public static class ProgressDialog
             Height = 7, IsIndeterminate = task.Indeterminate,
             Value = task.Indeterminate ? 0 : task.PercentValue,
             Foreground = new SolidColorBrush(Mint),
-            Background = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(Hairline(0x18)),
             CornerRadius = new CornerRadius(4)
         };
         bigBar.Children.Add(bar);
@@ -383,7 +421,7 @@ public static class ProgressDialog
             Padding = new Thickness(10),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Background = new SolidColorBrush(Color.FromArgb(0x88, 0x03, 0x07, 0x0E)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Hairline(0x18)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12)
         };
@@ -401,6 +439,7 @@ public static class ProgressDialog
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 11, 14, 11)
         };
+        GlassPanes.Watch(card);
         var stack = new StackPanel { Spacing = 9 };
 
         var head = new Grid();
@@ -470,7 +509,7 @@ public static class ProgressDialog
             Padding = new Thickness(8, 6, 8, 6),
             CornerRadius = new CornerRadius(11),
             Background = new SolidColorBrush(Color.FromArgb(0x00, 0x00, 0x00, 0x00)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Hairline(0x00)),
             BorderThickness = new Thickness(1)
         };
         row.Click += (_, _) => OpenHistoryLog(entry.LogFile);
@@ -496,8 +535,8 @@ public static class ProgressDialog
     {
         var cell = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(Hairline(0x14)),
+            BorderBrush = new SolidColorBrush(Hairline(0x12)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
             Padding = new Thickness(8, 6, 8, 6)

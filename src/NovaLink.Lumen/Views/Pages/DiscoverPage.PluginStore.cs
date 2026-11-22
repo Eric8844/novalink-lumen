@@ -157,7 +157,8 @@ public sealed partial class DiscoverPage
         if (reset)
         {
             _storePage = 1;
-            StoreItemsPanel.Clear();
+            StoreItemsPanel.Children.Clear();
+            DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(StoreItemsPanel));
             _storeItems.Clear();
             _storeHasMore = false;
             StoreLoadMoreButton.Visibility = Visibility.Collapsed;
@@ -192,20 +193,26 @@ public sealed partial class DiscoverPage
             if (reset)
             {
                 _storeItems.Clear();
-                StoreItemsPanel.Clear();
+                StoreItemsPanel.Children.Clear();
+                DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(StoreItemsPanel));
             }
 
-            _storeRenderToken++;
+            var token = ++_storeRenderToken;
+            var added = 0;
             HideBusy();
             foreach (var entry in page.Items)
             {
-                if (cts.IsCancellationRequested) return;
+                if (token != _storeRenderToken || cts.IsCancellationRequested) return;
                 if (_storeItems.Any(x => string.Equals(x.Id, entry.Id, StringComparison.OrdinalIgnoreCase))) continue;
                 _storeItems.Add(entry);
+                var card = BuildStoreCard(entry);
+                StoreItemsPanel.Children.Add(card);
+                Motion.RowIn(card, added);
+                if (++added % 6 == 0)
+                {
+                    await UiYield.NextFrameAsync();
+                }
             }
-
-            StoreItemsPanel.UseStack(10);
-            StoreItemsPanel.SetItems(_storeItems, item => BuildStoreCard((PluginStoreEntry)item), preserveScroll: !reset);
 
             UpdateStoreFooter(page);
             StoreEmptyPanel.Visibility = _storeItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -217,6 +224,7 @@ public sealed partial class DiscoverPage
             if (page.Skipped > 0) status += " · 跳过 " + page.Skipped + " 个清单不完整的仓库";
             if (!string.IsNullOrWhiteSpace(page.Notice)) status += " · " + page.Notice;
             SetStoreStatus(status, visible: true);
+            GlassPanes.RescanActive();
         }
         catch (OperationCanceledException)
         {
@@ -281,6 +289,7 @@ public sealed partial class DiscoverPage
             Style = (Style)Application.Current.Resources["GlassCard"],
             Padding = new Thickness(20, 16, 20, 16)
         };
+        GlassPanes.Watch(card);
         Motion.Hover(card, 1.006f, 2f);
 
         var root = new Grid { ColumnSpacing = 16 };

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -23,6 +23,11 @@ namespace NovaLink.Lumen.Controls;
 /// </summary>
 public sealed class AuroraBackdrop : UserControl
 {
+
+    /// <summary>记录一次用户交互：让背景在接下来两秒内保持活跃重绘。</summary>
+    private long _interactiveUntilTicks;
+
+    public void NoteInteraction() => _interactiveUntilTicks = Environment.TickCount64 + 2000;
     private readonly CanvasControl _canvas;
     private readonly List<Star> _stars = new();
     private readonly Random _random = new(20261024);
@@ -33,6 +38,9 @@ public sealed class AuroraBackdrop : UserControl
 
     private CanvasRenderTarget? _scene;
     private double _sceneScale;
+    /// <summary>场景纹理重画间隔（毫秒）。色块是慢动画，20fps 肉眼无损。</summary>
+    private const int SceneIntervalMs = 50;
+    private long _lastSceneTicks;
     private long _lastTicks;
     private double _time;
     private bool _running;
@@ -144,6 +152,14 @@ public sealed class AuroraBackdrop : UserControl
     }
 
     /// <summary>鼠标位置（DIP）驱动近处方块隆起，归一化后与渲染分辨率无关。</summary>
+    /// <summary>点击背景时产生一圈涟漪（浅色互动背景用）。</summary>
+    public void Pulse(double x, double y)
+    {
+        var w = Math.Max(1.0, ActualWidth);
+        var h = Math.Max(1.0, ActualHeight);
+        ModernBackdropScene.AddRipple((float)Math.Clamp(x / w, 0.0, 1.0), (float)Math.Clamp(y / h, 0.0, 1.0));
+        NoteInteraction();
+    }
     public void SetPointer(double x, double y)
     {
         var w = Math.Max(1.0, ActualWidth);
@@ -362,9 +378,16 @@ public sealed class AuroraBackdrop : UserControl
             return;
         }
 
-        using (var s = _scene.CreateDrawingSession())
+        // 场景纹理只在「动画节拍」上重画：极光/色块是慢动画，20fps 完全够，但每一帧都用
+        // 径向渐变重绘整张场景纹理是白烧的——这正是 200Hz 屏上每帧多出的那几毫秒。
+        var now = Environment.TickCount64;
+        if (_scene is null || now - _lastSceneTicks >= SceneIntervalMs)
         {
-            DrawScene(s, (float)(width * scale), (float)(height * scale), t, tiny, _pointerX, _pointerY, _pointerStrength);
+            using (var s = _scene.CreateDrawingSession())
+            {
+                DrawScene(s, (float)(width * scale), (float)(height * scale), t, tiny, _pointerX, _pointerY, _pointerStrength);
+            }
+            _lastSceneTicks = now;
         }
 
         ds.DrawImage(_scene, new Rect(0, 0, width, height));
@@ -398,6 +421,9 @@ public sealed class AuroraBackdrop : UserControl
     private void DrawScene(CanvasDrawingSession ds, float width, float height, float t, bool lowQuality,
         float pointerX, float pointerY, float pointerStrength)
     {
+            // 现代渐变背景（深空底 + 五团漂移色块 + 指针柔光）：原极光世界场景保留但不再调用。
+            ModernBackdropScene.Draw(ds, width, height, t, pointerX, pointerY, pointerStrength, NovaLink.Lumen.ThemeManager.IsLight);
+            return;
         ds.Clear(_palette.Bg);
         DrawSky(ds, width, height, t, _palette);
         DrawNebula(ds, width, height, t, lowQuality, _palette);
@@ -454,18 +480,9 @@ public sealed class AuroraBackdrop : UserControl
             var src = new Rect(pane.X * invW, pane.Y * invH, pane.Width * invW, pane.Height * invH);
             if (src.Width < 2 || src.Height < 2) continue;
 
-            // 边缘折射（Lens 的 .lg-optic-rim）：取样矩形以卡片中心为原点放大 1.006~1.012，
-            // 边缘像素被整体外移不到 1px，看起来就是玻璃把背景「挤」了一下。
-            // 这是纯采样变换，不用 DisplacementMapEffect（4K 下每卡三次位移采样太贵，已经砍掉）。
-            var refract = 1.022 + 0.012 * Math.Clamp(pane.Strength, 0, 1);
-            var srcW = src.Width * refract;
-            var srcH = src.Height * refract;
-            // 取样中心朝光标方向偏 1.2% 卡宽：移动鼠标时玻璃里的背景会跟着轻轻滑，像真玻璃而不是贴图。
-            var driftX = (_pointerX * width - (pane.X + pane.Width * 0.5)) / Math.Max(1, width);
-            var driftY = (_pointerY * height - (pane.Y + pane.Height * 0.5)) / Math.Max(1, height);
-            var srcX = Math.Clamp(src.X + (src.Width - srcW) / 2 + driftX * src.Width * 0.012, 0, Math.Max(0, fw - srcW));
-            var srcY = Math.Clamp(src.Y + (src.Height - srcH) / 2 + driftY * src.Height * 0.012, 0, Math.Max(0, fh - srcH));
-            var refractSrc = new Rect(srcX, srcY, srcW, srcH);
+            // 不做边缘折射（用户要求）：取样矩形与卡片矩形严格 1:1，
+            // 玻璃只负责「模糊 + 薄雾 + 高光 + 菲涅尔」，背景不会被放大或挤动，边缘文字也不会变形。
+            var refractSrc = src;
 
             using var geometry = BuildRoundedRect(sender, rect, radius);
             using (var layer = ds.CreateLayer(1f, geometry))
@@ -477,6 +494,10 @@ public sealed class AuroraBackdrop : UserControl
                     ? (byte)Math.Clamp(30 * strength + 12, 0, 110)
                     : (byte)Math.Clamp(9 * strength, 0, 34);
                 ds.FillRectangle(rect, Color.FromArgb(veil, lightTheme ? (byte)236 : (byte)255, lightTheme ? (byte)245 : (byte)255, 255));
+                // 深色主题再压一层深色底：卡片现在没有自己的填充色了，纯靠这层把背景压下去，
+                // 否则亮色光斑穿过来会把标题和行文字糊成一片灰白。
+                if (!lightTheme)
+                    ds.FillRectangle(rect, Color.FromArgb((byte)Math.Clamp(84 + 30 * strength, 0, 150), 6, 11, 20));
 
                 var tint = _settings.Tint;
                 if (tint.A > 0 && lightTheme)

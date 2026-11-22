@@ -66,10 +66,15 @@ public sealed partial class DiscoverPage : Page
     private long _skeletonAt;
     private LoadingState? _busy;
     private long _renderToken;
+    // 页面离开后禁止“加载更多”等异步任务继续往已卸载的视觉树里塞卡片。
+    private bool _pageActive = true;
 
     public DiscoverPage()
     {
         InitializeComponent();
+
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
         // 实验性功能「启动器插件」关闭时，插件商店整栏都不出现，页面固定在「内容」。
         if (!LumenRuntime.PluginsEnabled) SegPlugins.Visibility = Visibility.Collapsed;
         // 两条分段栏都在这里装好药丸指示器，之后切换只负责把药丸滑过去。
@@ -79,19 +84,46 @@ public sealed partial class DiscoverPage : Page
         SegmentedSwitch.Select(TypeSegBar, TypeIndex(_type), animate: false);
         // 「服务器」是第三条分段：切换逻辑放在 DiscoverPage.Servers.cs，这里只补上收尾监听。
         InitServerSegment();
+        // 三个「加载更多」都是玻璃胶囊：统一挂上悬停/按压回弹，和分类 chip 同一套手感。
+        Motion.Hover(LoadMoreButton, 1.004f, 1.0f);
+        Motion.Hover(StoreLoadMoreButton, 1.004f, 1.0f);
+        Motion.Hover(CatalogLoadMoreButton, 1.004f, 1.0f);
         _busy = LoadingState.Attach(PageRoot, "正在读取内容…");
         _busy.Hide();
-        Loaded += async (_, _) => await InitAsync();
+        Loaded += async (_, _) =>
+        {
+            _pageActive = true;
+            // 离开时首屏也被清空（例如加载中切走），回来要重新拉第一页，不能停在空状态。
+            if (_ready && _items.Count == 0) await ReloadAsync();
+            else await InitAsync();
+        };
         Loaded += (_, _) => StartAmbient();
         Unloaded += OnPageUnloaded;
     }
 
-    /// <summary>页面卸载：摘掉加载层并让正在分批搭建的卡片立即作废，避免动画计时器空转。</summary>
+    /// <summary>
+    /// 页面卸载：取消仍在跑的搜索、作废分批渲染，并只保留首屏 18 张卡。
+    /// 发现页的“加载更多”是往 StackPanel 里追加，不裁掉的话旧页面会被 Frame/视觉树
+    /// 一直拖住，卡片和图片越积越多；保留首屏可以返回后立即显示，同时及时释放后续资源。
+    /// </summary>
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
+        _pageActive = false;
         _renderToken++;
+        var cts = _searchCts;
+        _searchCts = null;
+        try { cts?.Cancel(); } catch { }
+        cts?.Dispose();
+        _loading = false;
+        _skeletonAt = 0;
         _busy?.Detach();
         _busy = null;
+        if (_type != "vanilla")
+        {
+            ResourceReclaimer.TrimPanel(ResultsPanel, 6);
+            if (_items.Count > PageSize) _items.RemoveRange(PageSize, _items.Count - PageSize);
+            UpdateFooter();
+        }
     }
 
     /// <summary>显示整页加载层（只做提示，不拦截点击）。</summary>
@@ -153,7 +185,8 @@ public sealed partial class DiscoverPage : Page
         }
         catch (Exception ex)
         {
-            ResultsPanel.Clear();
+            ResultsPanel.Children.Clear();
+            DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(ResultsPanel));
             StatusText.Text = "读取内容库失败：" + ex.Message;
             AppLog.Warn("discover", "初始化失败：" + ex);
         }
@@ -174,11 +207,12 @@ public sealed partial class DiscoverPage : Page
             {
                 Content = label,
                 Tag = slug,
-                Height = 32,
-                Padding = new Thickness(15, 0, 15, 0),
-                CornerRadius = new CornerRadius(9),
-                FontSize = 11.5,
-                BorderThickness = new Thickness(0)
+                Style = (Style)Application.Current.Resources["GlassChoice"],
+                // 与上方分段栏统一成胶囊：高 36 + 半径 18（= 高的一半）。
+                // 原来 34 / 12 的方圆角放在胶囊分段栏下面显得「扁」。
+                Height = 36,
+                CornerRadius = new CornerRadius(18),
+                Padding = new Thickness(16, 0, 16, 0)
             };
             button.Click += Category_Click;
             Motion.Hover(button, 1.012f, 1.2f);
@@ -195,7 +229,9 @@ public sealed partial class DiscoverPage : Page
             var active = string.Equals(button.Tag?.ToString() ?? "", _category, StringComparison.OrdinalIgnoreCase);
             // 选中/未选中都用主题 brush：深色下是薄荷色调，浅色下自动变成更深的青绿 + 淡灰底，
             // 不再用写死的 0x2A7CEBD6 / 0x12FFFFFF（浅色下几乎看不见）。
-            button.Background = active ? Res("BrushSelected") : Res("BrushFillSubtle");
+            // 选中态用与左侧导航同一枚薄荷玻璃胶囊；未选中是通用玻璃底 + 光学描边。
+            button.Background = active ? Res("BrushNavSelected") : Res("BrushGlass");
+            button.BorderBrush = active ? Res("BrushNavSelectedBorder") : Res("BrushGlassRim");
             button.Foreground = active ? Res("BrushMint") : Res("BrushTextSecondary");
         }
     }
@@ -204,6 +240,7 @@ public sealed partial class DiscoverPage : Page
     {
         if (sender is not Button button) return;
         _category = button.Tag?.ToString() ?? "";
+        Motion.TapPulse(button);
         UpdateCategoryButtons();
         await ReloadAsync();
     }
@@ -322,7 +359,8 @@ public sealed partial class DiscoverPage : Page
         catch (Exception ex)
         {
             if (cts.IsCancellationRequested) return;
-            ResultsPanel.Clear();
+            ResultsPanel.Children.Clear();
+            DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(ResultsPanel));
             StatusText.Text = "搜索失败：" + ex.Message;
             EmptyText.Text = "搜索暂时不可用";
             EmptyPanel.Visibility = Visibility.Visible;
@@ -345,12 +383,20 @@ public sealed partial class DiscoverPage : Page
         _loading = true;
         LoadMoreButton.IsEnabled = false;
         var startIndex = _items.Count;
+        // 等待期间在列表末尾补一行骨架（页面中央不再出现转圈）。
+        var pending = BuildSkeletonRow();
+        ResultsPanel.Children.Add(pending);
         try
         {
             var skip = _items.Count;
             var result = await Task.Run(() => LumenRuntime.Modrinth.SearchAsync(
                 _query, _type, _gameVersion, _loader, skip, PageSize,
                 _query.Length == 0 ? "downloads" : "relevance", _category));
+            if (!_pageActive)
+            {
+                ResultsPanel.Children.Remove(pending);
+                return;
+            }
             _total = result.TotalHits;
             foreach (var item in result.Hits)
             {
@@ -358,11 +404,13 @@ public sealed partial class DiscoverPage : Page
                 if (_items.Any(x => string.Equals(string.IsNullOrWhiteSpace(x.ProjectId) ? x.Slug : x.ProjectId, key, StringComparison.OrdinalIgnoreCase))) continue;
                 _items.Add(item);
             }
+            ResultsPanel.Children.Remove(pending);
             await RenderItemsAsync(_items, CancellationToken.None, startIndex);
             UpdateFooter();
         }
         catch (Exception ex)
         {
+            ResultsPanel.Children.Remove(pending);
             StatusText.Text = "加载更多失败：" + ex.Message;
         }
         finally
@@ -399,13 +447,12 @@ public sealed partial class DiscoverPage : Page
     private void ShowSkeleton(string status)
     {
         _skeletonAt = Stopwatch.GetTimestamp();
-        ResultsPanel.Clear();
+        ResultsPanel.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(ResultsPanel));
         StatusText.Text = status;
         if (_type == "vanilla")
         {
-            ResultsPanel.MaxHeight = double.PositiveInfinity;
-            ResultsPanel.UseStack(8);
-            ResultsPanel.SetItems(new object[] { 1 }, _ => new Border
+            ResultsPanel.Children.Add(new Border
             {
                 Style = (Style)Application.Current.Resources["GlassCard"],
                 Padding = new Thickness(18, 16, 18, 14),
@@ -413,10 +460,8 @@ public sealed partial class DiscoverPage : Page
             });
             return;
         }
-        // 骨架也走同一条虚拟化路径，尺寸与真实卡片一致，数据到位时不会跳。
-        ResultsPanel.MaxHeight = 760;
-        ResultsPanel.UseGrid(360, 228, 14, 14);
-        ResultsPanel.SetItems(Enumerable.Range(0, 6), _ => Skeleton.Card());
+        ResultsPanel.Children.Add(BuildSkeletonRow());
+        ResultsPanel.Children.Add(BuildSkeletonRow());
     }
 
     private static Grid BuildSkeletonRow()
@@ -445,17 +490,38 @@ public sealed partial class DiscoverPage : Page
     /// 分批搭建卡片：每批 3 行（9 张）后让出一帧，避免一次性建上百张卡片把 UI 线程堵死。
     /// 每次渲染自增 <see cref="_renderToken"/>，过期的一轮会在下一个检查点直接退出。
     /// </summary>
-    private Task RenderItemsAsync(IReadOnlyList<ModrinthProject> items, CancellationToken ct, int startIndex = 0)
+    private async Task RenderItemsAsync(IReadOnlyList<ModrinthProject> items, CancellationToken ct, int startIndex = 0)
     {
-        _renderToken++;
+        if (!_pageActive) return;
+        var token = ++_renderToken;
+        var from = Math.Max(0, startIndex);
+        if (from == 0) ResultsPanel.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(ResultsPanel));
         HideBusy();
-        if (ct.IsCancellationRequested) return Task.CompletedTask;
-        // 卡片网格交给 UniformGridLayout 排版，ItemsRepeater 只创建视口内的卡片。
-        // 追加时保留滚动位置，避免点「加载更多」后跳回顶部。
-        ResultsPanel.MaxHeight = 760;
-        ResultsPanel.UseGrid(360, 228, 14, 14);
-        ResultsPanel.SetItems(items, item => BuildCard((ModrinthProject)item), preserveScroll: startIndex > 0);
-        return Task.CompletedTask;
+        // 追加模式：从已渲染的行之后接着往下建，不再清空整张表。
+        // 之前每次都 Clear 会让内容高度瞬间归零，ScrollViewer 的偏移被夹回 0，
+        // 用户看到的就是「点加载更多后自动滚回顶部」。
+        for (var rowIndex = from / 3; rowIndex * 3 < items.Count; rowIndex++)
+        {
+            if (!_pageActive || token != _renderToken || ct.IsCancellationRequested) return;
+            var i = rowIndex * 3;
+            var row = BuildRow(items, i);
+            if (rowIndex < ResultsPanel.Children.Count)
+            {
+                ResultsPanel.Children.RemoveAt(rowIndex);
+                ResultsPanel.Children.Insert(rowIndex, row);
+            }
+            else
+            {
+                ResultsPanel.Children.Add(row);
+            }
+            // 先上屏再入场：行只有在挂进视觉树后动画才会真正跑。
+            for (var c = 0; c < row.Children.Count; c++)
+                if (row.Children[c] is FrameworkElement cardElement) Motion.RowIn(cardElement, i + c);
+            await UiYield.NextFrameAsync();
+        }
+        // 结果卡是代码建的，扫描一次让透镜层登记；不能在每帧渲染里做全树遍历。
+        GlassPanes.RescanActive();
     }
 
     private Grid BuildRow(IReadOnlyList<ModrinthProject> items, int index)
@@ -480,9 +546,9 @@ public sealed partial class DiscoverPage : Page
         {
             Style = (Style)Application.Current.Resources["GlassCard"],
             Padding = new Thickness(18, 16, 18, 14),
-            Height = 228,
             Tag = project
         };
+        GlassPanes.Watch(card);
         card.Tapped += async (_, e) => { e.Handled = true; await ShowDetailAsync(project); };
         Motion.Hover(card, 1.008f, 2f);
 
@@ -509,7 +575,17 @@ public sealed partial class DiscoverPage : Page
         if (!string.IsNullOrWhiteSpace(project.IconUrl))
         {
             var image = new Image { Stretch = Stretch.UniformToFill };
-            try { image.Source = new BitmapImage(new Uri(project.IconUrl)); } catch { }
+            try
+            {
+                // 卡片图标只显示 44px，按 2x 解码即可；不按原图尺寸把整张 512px 图标留在内存里。
+                image.Source = new BitmapImage
+                {
+                    UriSource = new Uri(project.IconUrl),
+                    DecodePixelWidth = 88,
+                    DecodePixelHeight = 88
+                };
+            }
+            catch { }
             image.ImageFailed += (_, _) => image.Visibility = Visibility.Collapsed;
             iconBox = new Border
             {

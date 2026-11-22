@@ -3,11 +3,15 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using NovaLink.Lumen.Controls;
+using NovaLink.Lumen.Startup;
 using System;
 using System.Numerics;
 using System.Threading.Tasks;
 using Windows.Graphics;
+using Windows.System;
 using Windows.UI;
 
 namespace NovaLink.Lumen;
@@ -18,6 +22,15 @@ public sealed partial class MainWindow : Window
 
     public Grid ModalRoot => ModalLayer;
 
+    /// <summary>设置里的「显示调试信息」开关；和 --perf-hud 用同一套 HUD。</summary>
+    public void SetDebugOverlay(bool on)
+    {
+        if (on) PerfHud.ShowHud();
+        else PerfHud.HideHud();
+    }
+
+    public bool DebugOverlayVisible => PerfHud.Visibility == Visibility.Visible;
+
     private bool _started;
 
     public MainWindow()
@@ -25,6 +38,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         Current = this;
         ApplyTheme(ThemeManager.IsLight);
+        if (StartupOptions.Current.PerfHud) PerfHud.ShowHud();
+        RootLayout.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRootKeyDown), true);
         Title = "NovaLink Lumen";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(DragRegion);
@@ -63,6 +78,14 @@ public sealed partial class MainWindow : Window
             bar.ButtonPressedBackgroundColor = light ? Color.FromArgb(40, 20, 40, 60) : Color.FromArgb(70, 255, 255, 255);
         }
         Shell?.ApplyTheme(light);
+        PerfHud?.ApplyTheme();
+    }
+
+    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.F9) return;
+        PerfHud.Toggle();
+        e.Handled = true;
     }
 
     private async void MainWindow_Activated(object sender, WindowActivatedEventArgs args)

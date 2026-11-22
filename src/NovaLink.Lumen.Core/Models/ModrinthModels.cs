@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace NovaLink.Lumen.Core.Models;
@@ -48,6 +48,8 @@ public sealed class ModrinthProject
 public sealed class ModrinthGalleryItem
 {
     [JsonPropertyName("url")] public string Url { get; set; } = "";
+    /// <summary>原图地址：url 是 CDN 的缩略图，放进全屏查看器会糊，raw_url 才是原分辨率。</summary>
+    [JsonPropertyName("raw_url")] public string? RawUrl { get; set; }
     [JsonPropertyName("featured")] public bool Featured { get; set; }
     [JsonPropertyName("title")] public string? Title { get; set; }
     [JsonPropertyName("description")] public string? Description { get; set; }
@@ -65,6 +67,7 @@ public sealed class ModrinthGalleryItemConverter : JsonConverter<ModrinthGallery
         return new ModrinthGalleryItem
         {
             Url = root.TryGetProperty("url", out var url) ? url.GetString() ?? "" : "",
+            RawUrl = root.TryGetProperty("raw_url", out var raw) ? raw.GetString() : null,
             Featured = root.TryGetProperty("featured", out var featured) && featured.ValueKind == JsonValueKind.True,
             Title = root.TryGetProperty("title", out var title) ? title.GetString() : null,
             Description = root.TryGetProperty("description", out var description) ? description.GetString() : null
@@ -72,7 +75,7 @@ public sealed class ModrinthGalleryItemConverter : JsonConverter<ModrinthGallery
     }
 
     public override void Write(Utf8JsonWriter writer, ModrinthGalleryItem value, JsonSerializerOptions options)
-        => JsonSerializer.Serialize(writer, new { url = value.Url, featured = value.Featured, title = value.Title, description = value.Description }, options);
+        => JsonSerializer.Serialize(writer, new { url = value.Url, raw_url = value.RawUrl, featured = value.Featured, title = value.Title, description = value.Description }, options);
 }
 
 [JsonConverter(typeof(ModrinthLicenseConverter))]

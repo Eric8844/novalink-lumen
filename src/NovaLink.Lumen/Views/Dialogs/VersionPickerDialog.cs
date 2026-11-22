@@ -74,6 +74,7 @@ public static class VersionPickerDialog
             VerticalAlignment = VerticalAlignment.Center,
             RequestedTheme = ThemeManager.IsLight ? ElementTheme.Light : ElementTheme.Dark
         };
+        GlassPanes.Watch(card);
         card.PointerPressed += (_, e) => e.Handled = true;
 
         var layout = new Grid { Padding = new Thickness(26, 22, 26, 20), RowSpacing = 14 };

@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -46,11 +46,54 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
+
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
         EnsureBusy().Hide();
         Loaded += OnLoaded;
         GlassPanes.Track(this);
         Unloaded += OnUnloaded;
+        ApplyTheme(ThemeManager.IsLight);
     }
+
+    /// <summary>
+    /// 主视觉卡（hero）是「原画 + scrim + 白字」结构。浅色主题下整页变白，
+    /// 这块黑卡会非常突兀，所以这里把 scrim 换成白雾、把 hero 文字换成深色，
+    /// 原画本身保留（它才是这张卡的视觉主体）。
+    /// </summary>
+    public void ApplyTheme(bool light)
+    {
+        SetColor("HeroText", light ? Color(0xFF, 0x12, 0x1B, 0x27) : Color(0xFF, 0xF3, 0xF7, 0xFE));
+        SetColor("HeroTextSoft", light ? Color(0xFF, 0x33, 0x44, 0x55) : Color(0xFF, 0xD8, 0xE4, 0xF5));
+        SetColor("HeroTextMuted", light ? Color(0xFF, 0x3E, 0x4F, 0x63) : Color(0xFF, 0xC8, 0xD6, 0xE8));
+        SetColor("HeroTextFaint", light ? Color(0xFF, 0x5B, 0x6D, 0x82) : Color(0xFF, 0x93, 0xA7, 0xC2));
+        SetColor("HeroPillFill", light ? Color(0xB8, 0xFF, 0xFF, 0xFF) : Color(0x66, 0x07, 0x0D, 0x17));
+        SetColor("HeroPillBorder", light ? Color(0x2E, 0x15, 0x25, 0x36) : Color(0x38, 0xFF, 0xFF, 0xFF));
+        SetColor("HeroQuoteFill", light ? Color(0xC4, 0xFF, 0xFF, 0xFF) : Color(0x59, 0x07, 0x0D, 0x17));
+        SetColor("HeroQuoteBorder", light ? Color(0x1E, 0x15, 0x25, 0x36) : Color(0x24, 0xFF, 0xFF, 0xFF));
+
+        if (Resources["HeroScrimH"] is LinearGradientBrush horizontal)
+        {
+            horizontal.GradientStops[0].Color = light ? Color(0xE6, 0xF2, 0xF7, 0xFD) : Color(0xF2, 0x0A, 0x10, 0x1B);
+            horizontal.GradientStops[1].Color = light ? Color(0xCF, 0xF4, 0xF9, 0xFE) : Color(0xD9, 0x0A, 0x10, 0x1B);
+            horizontal.GradientStops[2].Color = light ? Color(0x66, 0xF8, 0xFB, 0xFF) : Color(0x55, 0x0A, 0x10, 0x1B);
+            horizontal.GradientStops[3].Color = light ? Color(0x1A, 0xFF, 0xFF, 0xFF) : Color(0x22, 0x0A, 0x10, 0x1B);
+        }
+        if (Resources["HeroScrimV"] is LinearGradientBrush vertical)
+        {
+            vertical.GradientStops[0].Color = light ? Color(0x4D, 0xFF, 0xFF, 0xFF) : Color(0x66, 0x00, 0x00, 0x00);
+            vertical.GradientStops[1].Color = light ? Color(0x14, 0xFF, 0xFF, 0xFF) : Color(0x26, 0x00, 0x00, 0x00);
+            vertical.GradientStops[2].Color = light ? Color(0x8C, 0xF6, 0xFA, 0xFF) : Color(0xA6, 0x05, 0x0A, 0x12);
+        }
+    }
+
+    private void SetColor(string key, Windows.UI.Color color)
+    {
+        if (Resources[key] is SolidColorBrush brush)
+            brush.Color = color;
+    }
+
+    private static Windows.UI.Color Color(byte a, byte r, byte g, byte b) => Windows.UI.Color.FromArgb(a, r, g, b);
 
     private LoadingState EnsureBusy()
     {
@@ -164,7 +207,12 @@ public sealed partial class HomePage : Page
             UpdatePlayState(LumenRuntime.Launch.State);
             await RenderNewsAsync(false, token);
             if (token != _renderToken) return;
-            DispatcherQueue.TryEnqueue(() => GlassPanes.Track(this));
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                GlassPanes.Track(this);
+                // 首页是异步分批填充的：Track 在导航时就跑过一次，这里补扫一次，拿到后加载的卡片。
+                GlassPanes.Rescan(this);
+            });
         }
         catch (Exception ex)
         {
@@ -199,11 +247,11 @@ public sealed partial class HomePage : Page
             ApplyHeroArt("ms-appx:///Assets/Images/hero-wilderness.jpg");
             HeroVersion.Text = "—";
             HeroKernel.Text = "尚未安装版本";
-            HeroState.Text = "NO INSTANCE";
+            HeroState.Text = "还没有实例";
             HeroName.Text = "前往版本页下载并安装你的第一个 Minecraft 实例";
             HeroMods.Text = "0 个模组";
             HeroWorlds.Text = "0 个世界";
-            HeroMemory.Text = (settings.Memory > 0 ? settings.Memory : 4096) + " MB";
+            HeroMemory.Text = FormatMemory(settings.Memory > 0 ? settings.Memory : 4096);
             HeroJava.Text = "JAVA —";
             LastPlayedTop.Text = "尚未启动过";
             ContinueName.Text = "尚未安装版本";
@@ -217,12 +265,12 @@ public sealed partial class HomePage : Page
 
         _ = RefreshHeroArtAsync(current);
         HeroVersion.Text = current.Kernel;
-        HeroKernel.Text = "内核 " + current.Kernel + (string.IsNullOrWhiteSpace(current.LoaderVersion) ? "" : " · " + current.Loader);
-        HeroState.Text = "INSTANCE READY";
+        HeroKernel.Text = "Minecraft " + current.Kernel + (string.IsNullOrWhiteSpace(current.LoaderVersion) ? "" : " · " + current.Loader);
+        HeroState.Text = "实例已就绪";
         HeroName.Text = current.Name;
         HeroMods.Text = current.Mods + " 个模组";
         HeroWorlds.Text = current.Worlds + " 个世界";
-        HeroMemory.Text = (settings.Memory > 0 ? settings.Memory : 4096) + " MB";
+        HeroMemory.Text = FormatMemory(settings.Memory > 0 ? settings.Memory : 4096);
         HeroJava.Text = "JAVA " + (string.IsNullOrWhiteSpace(settings.JavaPath) ? "自动" : "已配置");
         LastPlayedTop.Text = current.LastPlayed > 0 ? "上次游玩 " + Ago(current.LastPlayed) : "尚未启动过";
         ContinueName.Text = current.Name;
@@ -446,6 +494,7 @@ public sealed partial class HomePage : Page
     {
         VersionCountText.Text = _instances.Count + " 个已安装";
         VersionList.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(VersionList));
         var active = ActiveInstance;
         var visible = (active is null
             ? _instances.Take(3)
@@ -499,6 +548,7 @@ public sealed partial class HomePage : Page
             Padding = new Thickness(14, 12, 14, 12),
             Tag = instance.Id
         };
+        GlassPanes.Watch(card);
         card.Tapped += VersionCard_Tapped;
         Motion.Hover(card, 1.012f, 3f);
 
@@ -551,7 +601,7 @@ public sealed partial class HomePage : Page
         });
         stack.Children.Add(new TextBlock
         {
-            Text = "内核 " + instance.Kernel + " · " + instance.Mods + " 模组 · " + instance.Worlds + " 世界",
+            Text = "Minecraft " + instance.Kernel + " · " + instance.Mods + " 个模组 · " + instance.Worlds + " 个世界",
             FontSize = 9.5,
             Foreground = (Brush)Application.Current.Resources["BrushTextTertiary"],
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -566,6 +616,7 @@ public sealed partial class HomePage : Page
         var items = await Task.Run(async () => await LumenRuntime.News.GetAsync(force));
         if (token != _renderToken) return;
         NewsList.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(NewsList));
         var built = 0;
         foreach (var item in items.Take(4))
         {
@@ -862,6 +913,11 @@ public sealed partial class HomePage : Page
         try { await RenderNewsAsync(true, _renderToken); }
         catch (Exception ex) { await ShowAsync("刷新失败", ex.Message); }
     }
+
+    private static string FormatMemory(int megabytes)
+        => megabytes >= 1024
+            ? (megabytes / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + " GB 内存"
+            : megabytes + " MB 内存";
 
     private Task ShowAsync(string title, string message)
         => MessageDialog.ShowAsync(XamlRoot, title, message);

@@ -9,6 +9,7 @@ using NovaLink.Lumen.Services.Home;
 using NovaLink.Lumen.Services.Hooks;
 using NovaLink.Lumen.Services.Http;
 using NovaLink.Lumen.Services.Minecraft;
+using NovaLink.Lumen.Services.Music;
 using NovaLink.Lumen.Services.Microsoft;
 using NovaLink.Lumen.Services.Java;
 using NovaLink.Lumen.Services.Modrinth;
@@ -52,6 +53,10 @@ public static class LumenRuntime
     public static HeroTaglineService HeroTaglines { get; private set; } = null!;
     public static HeroArtService HeroArt { get; private set; } = null!;
     public static LibraryService Library { get; private set; } = null!;
+    public static MusicService Music { get; private set; } = null!;
+
+    /// <summary>QQ 音乐的 sidecar 桥（登录态、搜索、直链都经过它）。</summary>
+    public static QqMusicBridge MusicBridge { get; private set; } = null!;
     public static UpdateService Updates { get; private set; } = null!;
 
     /// <summary>AI 错误分析的本地配置（&lt;DataRoot&gt;\ai.json，独立于 lumen.json）。</summary>
@@ -193,6 +198,18 @@ public static class LumenRuntime
         HeroTaglines = new HeroTaglineService(Paths, Http);
         HeroArt = new HeroArtService(Paths, Http, News);
         Library = new LibraryService(Paths);
+        Music = new MusicService(Paths);
+        // QQ 音乐走常驻 sidecar（设备指纹 + MQTT 收码 + 文件级凭据），数据面在 QqMusicBridge 里。
+        MusicBridge = new QqMusicBridge(Paths);
+        Music.Register(new QqProvider(MusicBridge));
+        // 启动器一启动就在后台把 QQ 的 sidecar 拉起来常驻：点「登录」时直接出码，不用再等它冷启动。
+        // 省内存模式下不预热：那 76 MB 常驻只在真正要放 QQ 音乐时才值得，代价是登录弹窗第一次要等一次冷启动。
+        if (Settings.Settings.MemorySaver)
+            AppLog.Info("music", "省内存模式：QQ sidecar 不常驻，进入音乐页或点登录时再拉起");
+        else
+            _ = MusicBridge.WarmupAsync();
+        // 在线曲目缓存目录（music\cache），断网时直接放本地副本。
+        global::NovaLink.Lumen.Services.Music.MusicCache.Configure(Paths.Root);
         Updates = new UpdateService(Paths, Http);
         Skins = new SkinTextureService(Http, Paths.Root);
         AiConfig = new AiSettingsStore(Paths.Root);
@@ -259,6 +276,15 @@ public static class LumenRuntime
     /// </summary>
     public static void InitializeGlassProfile()
     {
+        // 省内存模式：直接按「性能」挡运行（背景场景纹理按 0.55 倍分辨率、玻璃参数收窄），
+        // 峰值内存能省 15–20 MB，代价是背景色块边缘略软。
+        if (Settings.Settings.MemorySaver)
+        {
+            ApplyGlassProfile(GlassPreset.Performance, null);
+            AppLog.Info("glass", "省内存模式：画质挡位固定为「性能」，未做硬件检测");
+            return;
+        }
+
         var preset = GlassPresets.Parse(Settings.Settings.GlassQuality);
         if (preset != GlassPreset.Auto)
         {

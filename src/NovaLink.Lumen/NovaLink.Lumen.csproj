@@ -32,11 +32,11 @@
     <DefineConstants Condition="'$(NovaLinkChannel)' == 'Preview'">$(DefineConstants);NOVALINK_PREVIEW</DefineConstants>
     <!-- 程序集版本与文件版本必须是纯数字（NSIS 与 Windows 属性页都只认 4 段），
          通道信息走 InformationalVersion，不污染 AssemblyVersion。 -->
-    <AssemblyVersion>1.5.1.0</AssemblyVersion>
-    <FileVersion>1.5.1.0</FileVersion>
-    <ApplicationVersion>1.5.1.0</ApplicationVersion>
-    <Version>1.5.1</Version>
-    <InformationalVersion>1.5.1</InformationalVersion>
+    <AssemblyVersion>1.5.2.0</AssemblyVersion>
+    <FileVersion>1.5.2.0</FileVersion>
+    <ApplicationVersion>1.5.2.0</ApplicationVersion>
+    <Version>1.5.2</Version>
+    <InformationalVersion>1.5.2</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -74,6 +74,11 @@
   <ItemGroup>
     <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\**" Exclude="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 在线音乐扫码用的 Node 小服务：只放脚本，运行时与依赖包由 scripts\prepare-sidecar.ps1 铺进来 -->
+    <Content Include="..\..\sidecar\serve.js" Link="sidecar\serve.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\sidecar\package.json" Link="sidecar\package.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\sidecar\node.exe" Link="sidecar\node.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\..\sidecar\node.exe')" />
+    <Content Include="..\..\sidecar\node_modules\**" Link="sidecar\node_modules\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\..\sidecar\node_modules')" />
   </ItemGroup>
   <Target Name="CopyPriToPublish" AfterTargets="Publish">
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />

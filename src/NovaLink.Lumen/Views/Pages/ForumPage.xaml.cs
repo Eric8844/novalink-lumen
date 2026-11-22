@@ -1,963 +1,1184 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text.Json;
-using System.Threading.Tasks;
-using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.Web.WebView2.Core;
 using NovaLink.Lumen.Controls;
 using NovaLink.Lumen.Services;
-using NovaLink.Lumen.Services.Forum;
-using NovaLink.Lumen.Services.Http;
 using NovaLink.Lumen.Views.Dialogs;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Windows.System;
-using Windows.UI;
 
 namespace NovaLink.Lumen.Views.Pages;
 
+/// <summary>
+/// 论坛页：只保留苦力怕论坛与 MineBBS。
+/// 网页只在一个 2x2 的隐藏 WebView2 里负责抓取（真实浏览器 UA、站点 Cookie 与登录态），
+/// 主题列表、正文、作者与回复全部由 XAML 重新绘制，因此看起来是启动器的一部分，而不是嵌进去的网页。
+/// </summary>
 public sealed partial class ForumPage : Page
 {
-    private ForumMe? _me;
-    private bool _feedTab;
-    private bool _loading;
-    private string? _topicId;
-    private DateTimeOffset _feedCooldownUntil;
-    private DateTimeOffset _commentCooldownUntil;
-    private DateTimeOffset _replyCooldownUntil;
-    private DispatcherTimer? _ticker;
-    private LoadingState? _busy;
-    private long _renderToken;
+    private sealed record ForumSite(
+        string Name,
+        string Host,
+        string Description,
+        string Url,
+        string FeedUrl,
+        string LoginUrl,
+        string ComposeUrl,
+        string FeedScript,
+        string ThreadScript);
+
+    private sealed record ForumPost(
+        string? Title,
+        string? Url,
+        string? Author,
+        string? Category,
+        string? Time,
+        string? Summary,
+        string? Avatar,
+        string? Image,
+        string? Stats);
+
+    private sealed record ForumFeed(bool LoggedIn, string? User, List<ForumPost>? Items);
+
+    private sealed record ForumReply(string? Author, string? Avatar, string? Time, string? Body);
+
+    private sealed record ForumThread(
+        string? Title,
+        string? Author,
+        string? Avatar,
+        string? Time,
+        string? Category,
+        string? Body,
+        List<string>? Images,
+        List<ForumReply>? Replies,
+        bool LoggedIn);
+
+    private static readonly ForumSite Klp = new(
+        "苦力怕论坛",
+        "klpbbs.com",
+        "中文我的世界社区 · 整合包 / 地图 / 问答",
+        "https://klpbbs.com/",
+        "https://klpbbs.com/forum.php?mod=guide&view=newthread",
+        "https://klpbbs.com/member.php?mod=logging&action=login",
+        "https://klpbbs.com/forum.php?mod=post&action=newthread&fid=41",
+        KlpFeedScript,
+        KlpThreadScript);
+
+    private static readonly ForumSite MineBbs = new(
+        "MineBBS",
+        "minebbs.com",
+        "我的世界中文论坛 · 服务端 / 插件 / 资源",
+        "https://www.minebbs.com/",
+        "https://www.minebbs.com/forums/",
+        "https://www.minebbs.com/login/",
+        "https://www.minebbs.com/forums/",
+        MineBbsFeedScript,
+        MineBbsThreadScript);
+
+    private static readonly ForumSite[] Sites = { Klp, MineBbs };
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly List<Button> _chips = new();
+    private ForumSite _site = Klp;
+    private WebView2? _fetcher;
+    private CoreWebView2? _core;
+    private readonly SemaphoreSlim _fetchLock = new(1, 1);
+    private int _loadGeneration;
+    private bool _loadedOnce;
+    private Border? _selectedCard;
+    private ForumPost? _selectedPost;
+
+    // 回复分页：第一屏只放若干条，点「显示更多回复」再抓下一页（Discuz 一篇一页大约 10 条）。
+    private const int RepliesPerBatch = 10;
+    private readonly List<ForumReply> _pendingReplies = new();
+    private StackPanel? _replyPanel;
+    private Button? _replyMore;
+    private TextBlock? _replyHeader;
+    private string? _threadUrl;
+    private int _threadPage = 1;
+    private int _replyCount;
 
     public ForumPage()
     {
         InitializeComponent();
-        // 话题/动态分段栏：装好药丸指示器，初始停在「话题」，之后切换只让药丸滑过去。
-        SegmentedSwitch.Enable(ForumTabBar);
-        SegmentedSwitch.Select(ForumTabBar, 0, animate: false);
-        _busy = LoadingState.Attach(PageRoot, "正在读取论坛…");
-        _busy.Hide();
-        Loaded += OnLoaded;
-        Unloaded += OnUnloaded;
+
+            // 页面缓存：来回切页直接复用实例，省掉重建的 40–70 ms。
+            NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled; // Frame 自带缓存会复现空页，先禁用
+        BuildForumChips();
+        Loaded += ForumPage_Loaded;
+        Unloaded += ForumPage_Unloaded;
     }
 
-    /// <summary>显示整页加载层（只做提示，不拦截点击）。</summary>
-    private void ShowBusy(string message)
+    private async void ForumPage_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_busy is null) return;
-        _busy.SetMessage(message);
-        _busy.Show();
+        if (_loadedOnce) return;
+        _loadedOnce = true;
+        await LoadFeedAsync();
+        // 主题列表是在页面可见之前就渲染好的（数据先回来），如果只靠 RenderFeed 里那次
+        // 入场，动画会在用户看不见的时候播完。这里在页面真正上屏后再统一播一次。
+        if (FeedList.Children.Count > 0) Motion.StaggerIn(FeedList);
     }
 
-    /// <summary>收起整页加载层。</summary>
-    private void HideBusy() => _busy?.Hide();
-
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private void ForumPage_Unloaded(object sender, RoutedEventArgs e)
     {
-        LumenRuntime.Accounts.AccountsChanged += OnAccountChanged;
-        LumenRuntime.Settings.Changed += OnAccountChanged;
-        _ticker ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _ticker.Tick -= Ticker_Tick;
-        _ticker.Tick += Ticker_Tick;
-        _ticker.Start();
-        _ = LoadAsync();
+        // 离开页面立刻释放隐藏浏览器，避免 WebView2 子进程和 GPU 缓存留在后台。
+        _loadGeneration++;
+        _core = null;
+        var web = _fetcher;
+        _fetcher = null;
+        if (web is null) return;
+        try { web.Close(); } catch { }
+        FetcherHost.Children.Remove(web);
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e)
+    private void BuildForumChips()
     {
-        LumenRuntime.Accounts.AccountsChanged -= OnAccountChanged;
-        LumenRuntime.Settings.Changed -= OnAccountChanged;
-        _ticker?.Stop();
-        // 页面卸载：摘掉加载层，并让正在分批搭建的列表立即作废。
-        _renderToken++;
-        _busy?.Detach();
-        _busy = null;
-    }
-
-    private void OnAccountChanged(object? sender, EventArgs e) => _ = LoadAsync();
-
-    private void Ticker_Tick(object? sender, object e) => UpdateCooldowns();
-
-    private async Task LoadAsync()
-    {
-        if (_loading) return;
-        _loading = true;
-        StatusText.Text = "正在读取论坛…";
-        ShowBusy("正在读取论坛…");
-        try
+        for (var index = 0; index < Sites.Length; index++)
         {
-            // 论坛请求与 JSON 解析放到后台线程，UI 线程只负责更新控件。
-            var account = LumenRuntime.Accounts.Selected;
-            var session = await Task.Run(() => LumenRuntime.Forum.SessionAsync(account));
-            _me = session.Me;
-            UpdateMe(session);
-
-            var topics = await Task.Run(() => LumenRuntime.Forum.TopicsAsync(account));
-            await RenderTopicsAsync(topics.Topics);
-
-            var feed = await Task.Run(() => LumenRuntime.Forum.FeedAsync(account));
-            await RenderFeedAsync(feed.Feed);
-
-            if (_topicId is not null && !TopicDetailPanel.Visibility.Equals(Visibility.Collapsed))
-                await ShowTopicAsync(_topicId, false);
-
-            StatusText.Text = "";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = "论坛暂时不可用：" + Human(ex);
-            AppLog.Warn("forum", "读取论坛失败：" + ex);
-        }
-        finally
-        {
-            _loading = false;
-            UpdateCooldowns();
-            HideBusy();
-        }
-    }
-
-    private void UpdateMe(ForumSessionResponse session)
-    {
-        if (session.Banned)
-        {
-            MeName.Text = "已被封禁";
-            MeKind.Text = "当前账户无法参与论坛";
-            MeStats.Text = session.Msg ?? "";
-            MeAvatarHost.Child = AvatarVisual("禁", "", 38);
-            NewTopicButton.IsEnabled = false;
-            TopicHint.Text = "当前账户已被限制发言。";
-            return;
-        }
-
-        if (!session.Authenticated || session.Me is null)
-        {
-            MeName.Text = "未登录";
-            MeKind.Text = "离线只读";
-            MeStats.Text = "登录后可发言";
-            MeAvatarHost.Child = AvatarVisual("N", "", 38);
-            NewTopicButton.IsEnabled = false;
-            TopicHint.Text = "登录 NovaLink 或 Microsoft 账户后即可创建话题。";
-            return;
-        }
-
-        var me = session.Me;
-        MeName.Text = me.Name;
-        MeKind.Text = KindLabel(me.Kind);
-        MeStats.Text = me.PostCount + " 次观点";
-        MeAvatarHost.Child = AvatarVisual(me.Name, me.Avatar, 38);
-
-        NewTopicButton.IsEnabled = me.CanCreate;
-        TopicHint.Text = me.CanCreate
-            ? "创建新话题会先经过 AI 审核，未通过时转交管理员。"
-            : "再表达 " + Math.Max(0, 10 - me.PostCount) + " 次观点即可创建话题。";
-
-        if (me.FeedCooldown > 0)
-            _feedCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(me.FeedCooldown);
-        if (me.CommentCooldown > 0)
-            _commentCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(me.CommentCooldown);
-    }
-
-    private void UpdateCooldowns()
-    {
-        var authenticated = IsAuthenticated;
-        var feedLeft = Math.Max(0, (int)Math.Ceiling((_feedCooldownUntil - DateTimeOffset.UtcNow).TotalSeconds));
-        var commentLeft = Math.Max(0, (int)Math.Ceiling((_commentCooldownUntil - DateTimeOffset.UtcNow).TotalSeconds));
-        var replyLeft = Math.Max(0, (int)Math.Ceiling((_replyCooldownUntil - DateTimeOffset.UtcNow).TotalSeconds));
-
-        FeedHint.Text = !authenticated ? "登录后参与动态" : feedLeft > 0 ? "动态冷却 " + feedLeft + " 秒" : "每 60 秒一条 · AI 审核";
-        MomentButton.IsEnabled = authenticated && feedLeft == 0;
-        ReplyButton.IsEnabled = authenticated && replyLeft == 0;
-        ReplyHint.Text = !authenticated ? ForumService.LoginHint : replyLeft > 0 ? "回复冷却 " + replyLeft + " 秒" : "回复会立即显示。";
-
-    }
-
-    private bool IsAuthenticated => _me is { } me && !me.Banned && !string.IsNullOrWhiteSpace(me.Key);
-
-    private async void Refresh_Click(object sender, RoutedEventArgs e)
-    {
-        _topicId = null;
-        TopicDetailPanel.Visibility = Visibility.Collapsed;
-        TopicsPanel.Visibility = Visibility.Visible;
-        await LoadAsync();
-    }
-
-    private void Community_Click(object sender, RoutedEventArgs e)
-    {
-        _ = Launcher.LaunchUriAsync(new Uri("http://121.41.174.153:3210/"));
-    }
-
-    private void MeCard_Tapped(object sender, TappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        ShellPage.Current?.OpenAccountMenu();
-    }
-
-    private void TopicsTab_Click(object sender, RoutedEventArgs e) => SelectTab(false);
-    private void FeedTab_Click(object sender, RoutedEventArgs e) => SelectTab(true);
-
-    private void SelectTab(bool feed)
-    {
-        _feedTab = feed;
-        TopicsPanel.Visibility = feed ? Visibility.Collapsed : Visibility.Visible;
-        FeedPanel.Visibility = feed ? Visibility.Visible : Visibility.Collapsed;
-        if (feed) TopicDetailPanel.Visibility = Visibility.Collapsed;
-        // 药丸滑到「话题」或「动态」（选中态文字颜色/不透明度由 SegmentedSwitch 统一处理）。
-        SegmentedSwitch.Select(ForumTabBar, feed ? 1 : 0);
-        // 标签切换时内容区淡入，避免整块列表硬切。
-        FadeIn(feed ? FeedPanel : TopicsPanel);
-        if (feed) _ = LoadFeedAsync();
-    }
-
-    private async void NewTopic_Click(object sender, RoutedEventArgs e)
-    {
-        if (!IsAuthenticated)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "需要登录", ForumService.LoginHint + "。");
-            return;
-        }
-        if (_me is not { CanCreate: true })
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "还不能创建话题", "先在论坛或动态中表达 " + Math.Max(0, 10 - (_me?.PostCount ?? 0)) + " 次观点。");
-            return;
-        }
-        await ShowCreateTopicAsync();
-    }
-
-    private async Task ShowCreateTopicAsync()
-    {
-        var modal = GlassModal.Show("创建话题", "创建新话题会先经过 AI 审核，未通过时转交管理员。", 600);
-        var titleBox = Field("标题", 60);
-        var bodyBox = Field("把你的观点写完整…", 170, true);
-        var hint = new TextBlock
-        {
-            Text = "标题尽量清楚，正文可以分多段。",
-            FontSize = 11.5,
-            Foreground = Res("BrushTextTertiary"),
-            TextWrapping = TextWrapping.Wrap
-        };
-        modal.Body.Children.Add(titleBox);
-        modal.Body.Children.Add(bodyBox);
-        modal.Body.Children.Add(hint);
-        modal.PrimaryText = "发布";
-        modal.SecondaryText = "取消";
-        modal.PrimaryInvoked = async () =>
-        {
-            var title = titleBox.Text.Trim();
-            var body = bodyBox.Text.Trim();
-            if (title.Length < 2 || body.Length < 4)
+            var site = Sites[index];
+            var chip = new Button
             {
-                hint.Text = "标题至少 2 个字，正文至少 4 个字。";
-                hint.Foreground = Res("BrushMint");
-                return;
-            }
-            modal.SetBusy(true);
-            try
-            {
-                var result = await LumenRuntime.Forum.CreateTopicAsync(LumenRuntime.Accounts.Selected, title, body);
-                modal.Close();
-                if (result.Pending)
-                    await MessageDialog.ShowAsync(XamlRoot, "已提交审核", "AI 暂未通过这条话题，已转交管理员复核。");
-                else if (!result.Ok)
-                    await MessageDialog.ShowAsync(XamlRoot, "未能发布", result.Msg ?? result.AiReason ?? "服务端拒绝了这次发布。");
-                else
-                {
-                    SelectTab(false);
-                    await LoadAsync();
-                }
-            }
-            catch (Exception ex)
-            {
-                hint.Text = Human(ex);
-                hint.Foreground = Res("BrushMint");
-                AppLog.Warn("forum", "创建话题失败：" + ex);
-            }
-            finally
-            {
-                modal.SetBusy(false);
-            }
-        };
-        await modal.WaitAsync();
-    }
-
-    /// <summary>分批搭建话题卡片（每批 6 张让出一帧），过期的一轮在检查点立即退出。</summary>
-    private async Task RenderTopicsAsync(List<ForumTopicDto> topics)
-    {
-        var token = ++_renderToken;
-        TopicList.Children.Clear();
-        HideBusy();
-        if (topics.Count == 0)
-        {
-            TopicList.Children.Add(EmptyCard("还没有话题", "登录后创建第一个话题，让观点被看见。"));
-            return;
-        }
-        var built = 0;
-        foreach (var topic in topics)
-        {
-            if (token != _renderToken) return;
-            var card = new Border
-            {
-                Style = StyleOf("GlassCard"),
-                Padding = new Thickness(18, 16, 18, 16),
-                Tag = topic.Id
+                Content = site.Name,
+                Style = (Style)Application.Current.Resources["GlassChoice"],
+                Tag = site,
+                Height = 40,
+                Padding = new Thickness(18, 0, 18, 0),
+                FontSize = 12.5
             };
-            var grid = new Grid { ColumnSpacing = 14 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            AutomationProperties.SetAutomationId(chip, "ForumSite" + index);
+            AutomationProperties.SetName(chip, "切换到 " + site.Name);
+            ToolTipService.SetToolTip(chip, site.Description + "\n" + site.Host);
+            chip.Click += (_, _) => SelectSite(site);
+            _chips.Add(chip);
+            ForumRow.Children.Add(chip);
+        }
+        UpdateForumChips();
+    }
 
-            var avatar = AvatarVisual(topic.Author.Name, topic.Author.Avatar, 42);
-            avatar.VerticalAlignment = VerticalAlignment.Top;
-            grid.Children.Add(avatar);
-
-            var stack = new StackPanel { Spacing = 6 };
-            var title = new TextBlock
-            {
-                Text = topic.Title,
-                FontSize = 15.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Res("BrushText"),
-                TextWrapping = TextWrapping.Wrap,
-                MaxLines = 2,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            stack.Children.Add(title);
-
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-            var author = new TextBlock
-            {
-                Text = topic.Author.Name,
-                FontSize = 11.5,
-                Foreground = Res("BrushMint")
-            };
-            author.Tapped += async (_, e) =>
-            {
-                e.Handled = true;
-                await ShowProfileAsync(topic.Author.Key);
-            };
-            meta.Children.Add(author);
-            meta.Children.Add(Dot());
-            meta.Children.Add(new TextBlock
-            {
-                Text = KindLabel(topic.Author.Kind),
-                FontSize = 11.5,
-                Foreground = Res("BrushTextTertiary")
-            });
-            meta.Children.Add(Dot());
-            meta.Children.Add(new TextBlock
-            {
-                Text = Relative(topic.LastActivity > 0 ? topic.LastActivity : topic.Created),
-                FontSize = 11.5,
-                Foreground = Res("BrushTextTertiary")
-            });
-            stack.Children.Add(meta);
-
-            if (!string.IsNullOrWhiteSpace(topic.Body))
-            {
-                stack.Children.Add(new TextBlock
-                {
-                    Text = topic.Body.Replace("\n", " "),
-                    FontSize = 12.5,
-                    Foreground = Res("BrushTextSecondary"),
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxLines = 2,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-            }
-            Grid.SetColumn(stack, 1);
-            grid.Children.Add(stack);
-
-            var right = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            right.Children.Add(new TextBlock
-            {
-                Text = topic.PostCount.ToString(),
-                FontSize = 18,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Res("BrushText"),
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            right.Children.Add(new TextBlock
-            {
-                Text = "回复",
-                FontSize = 10.5,
-                Foreground = Res("BrushTextTertiary"),
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            Grid.SetColumn(right, 2);
-            grid.Children.Add(right);
-
-            card.Child = GlassSurface(grid);
-            card.Tapped += async (_, _) => await ShowTopicAsync(topic.Id);
-            Motion.Hover(card, 1.005f, 1.4f);
-            TopicList.Children.Add(card);
-            Motion.RowIn(card, built);
-            if (++built % 6 == 0) await UiYield.NextFrameAsync();
+    private void UpdateForumChips()
+    {
+        foreach (var chip in _chips)
+        {
+            var active = chip.Tag is ForumSite site && ReferenceEquals(site, _site);
+            chip.Background = active
+                ? ThemeManager.Brush("BrushNavSelected", ThemeManager.Accent)
+                : ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill);
+            chip.BorderBrush = active
+                ? ThemeManager.Brush("BrushNavSelectedBorder", ThemeManager.Accent)
+                : ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder);
+            chip.Foreground = active ? ThemeManager.BrushAccent : ThemeManager.BrushTextSecondary;
         }
     }
 
-    private void BackToTopics_Click(object sender, RoutedEventArgs e)
+    private void SelectSite(ForumSite site)
     {
-        _topicId = null;
-        TopicDetailPanel.Visibility = Visibility.Collapsed;
-        if (_feedTab)
-        {
-            TopicsPanel.Visibility = Visibility.Collapsed;
-            FeedPanel.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            FeedPanel.Visibility = Visibility.Collapsed;
-            TopicsPanel.Visibility = Visibility.Visible;
-        }
-    }
-
-    private async Task ShowTopicAsync(string topicId, bool scrollToTop = true)
-    {
-        try
-        {
-            var result = await LumenRuntime.Forum.TopicAsync(topicId, LumenRuntime.Accounts.Selected);
-            if (result.Topic is null)
-            {
-                await MessageDialog.ShowAsync(XamlRoot, "话题不存在", result.Msg ?? "这条话题可能已被删除。");
-                return;
-            }
-            var topic = result.Topic;
-            _topicId = topic.Id;
-            DetailTitle.Text = topic.Title;
-            DetailAuthor.Text = topic.Author.Name;
-            DetailTime.Text = Relative(topic.Created) + " · " + KindLabel(topic.Author.Kind);
-            DetailBody.Text = topic.Body;
-            RenderReplies(topic.Posts);
-            TopicsPanel.Visibility = Visibility.Collapsed;
-            FeedPanel.Visibility = Visibility.Collapsed;
-            TopicDetailPanel.Visibility = Visibility.Visible;
-            if (scrollToTop) ContentScroll.ChangeView(null, 0, null);
-        }
-        catch (Exception ex)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "无法打开话题", Human(ex));
-            AppLog.Warn("forum", "打开话题失败：" + ex);
-        }
-    }
-
-    private void RenderReplies(List<ForumPostDto> posts)
-    {
-        ReplyList.Children.Clear();
-        if (posts.Count == 0)
-        {
-            // 空态也走同一级淡玻璃，否则详情页里会突然冒出一张完整的 GlassCard。
-            ReplyList.Children.Add(EmptyCard("还没有回复", "成为第一个留下观点的人。", faint: true));
-            return;
-        }
-        for (var index = 0; index < posts.Count; index++)
-        {
-            var post = posts[index];
-            // 回复条目降一级玻璃：原来复用 GlassCard（BrushGlassCard + BrushGlassRim + 24 圆角 + 顶部高光），
-            // 摊在话题主卡下面就是「卡中卡」——浅色下两层半透明白叠出双描边，看起来像套了两个框。
-            // 现在改为 BrushGlassFaint 淡底 + 1px BrushBorderSubtle 细描边 + 16 圆角，只留一层轻量条目感。
-            var card = new Border
-            {
-                Background = Res("BrushGlassFaint"),
-                BorderBrush = Res("BrushBorderSubtle"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(18, 14, 18, 14)
-            };
-            var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var avatar = AvatarVisual(post.Author.Name, post.Author.Avatar, 34);
-            avatar.VerticalAlignment = VerticalAlignment.Top;
-            grid.Children.Add(avatar);
-
-            var stack = new StackPanel { Spacing = 5 };
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-            var name = new TextBlock { Text = post.Author.Name, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Res("BrushText") };
-            name.Tapped += async (_, e) =>
-            {
-                e.Handled = true;
-                await ShowProfileAsync(post.Author.Key);
-            };
-            meta.Children.Add(name);
-            meta.Children.Add(new TextBlock { Text = KindLabel(post.Author.Kind), FontSize = 11, Foreground = Res("BrushTextTertiary") });
-            meta.Children.Add(new TextBlock { Text = Relative(post.Created), FontSize = 11, Foreground = Res("BrushTextTertiary") });
-            stack.Children.Add(meta);
-            stack.Children.Add(new TextBlock
-            {
-                Text = post.Body,
-                FontSize = 13,
-                Foreground = Res("BrushTextSecondary"),
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 21
-            });
-            Grid.SetColumn(stack, 1);
-            grid.Children.Add(stack);
-
-            // 轻量条目不再包 GlassSurface：每条回复都套一层外壳会变回"重"卡片。
-            card.Child = grid;
-            ReplyList.Children.Add(card);
-            Motion.RowIn(card, index);
-        }
-    }
-
-    private async void Reply_Click(object sender, RoutedEventArgs e)
-    {
-        if (_topicId is null) return;
-        if (!IsAuthenticated)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "需要登录", ForumService.LoginHint + "。");
-            return;
-        }
-        var body = ReplyBox.Text.Trim();
-        if (body.Length < 1)
-        {
-            ReplyHint.Text = "先写一点内容。";
-            return;
-        }
-        ReplyButton.IsEnabled = false;
-        try
-        {
-            var result = await LumenRuntime.Forum.ReplyAsync(LumenRuntime.Accounts.Selected, _topicId, body);
-            if (!result.Ok)
-            {
-                ReplyHint.Text = result.Msg ?? "回复失败。";
-                return;
-            }
-            ReplyBox.Text = "";
-            _replyCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(5);
-            await ShowTopicAsync(_topicId, false);
-        }
-        catch (ApiException ex) when (ex.StatusCode == 429)
-        {
-            _replyCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(5);
-            ReplyHint.Text = "回复太快了，5 秒后再试。";
-        }
-        catch (Exception ex)
-        {
-            ReplyHint.Text = Human(ex);
-            AppLog.Warn("forum", "回复失败：" + ex);
-        }
-        finally
-        {
-            UpdateCooldowns();
-        }
-    }
-
-    private async void Moment_Click(object sender, RoutedEventArgs e)
-    {
-        if (!IsAuthenticated)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "需要登录", ForumService.LoginHint + "。");
-            return;
-        }
-        var body = MomentBox.Text.Trim();
-        if (body.Length < 1)
-        {
-            FeedHint.Text = "写一点想法再发布。";
-            return;
-        }
-        MomentButton.IsEnabled = false;
-        try
-        {
-            var result = await LumenRuntime.Forum.CreateMomentAsync(LumenRuntime.Accounts.Selected, body);
-            if (result.Pending)
-                await MessageDialog.ShowAsync(XamlRoot, "已提交审核", "AI 暂未通过这条动态，已转交管理员复核。");
-            else if (!result.Ok)
-                await MessageDialog.ShowAsync(XamlRoot, "未能发布", result.Msg ?? result.AiReason ?? "服务端拒绝了这条动态。");
-            else
-            {
-                MomentBox.Text = "";
-                _feedCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(60);
-                await LoadFeedAsync();
-            }
-        }
-        catch (ApiException ex) when (ex.StatusCode == 429)
-        {
-            _feedCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(60);
-            FeedHint.Text = "动态发得太快了，60 秒后再试。";
-        }
-        catch (Exception ex)
-        {
-            FeedHint.Text = Human(ex);
-            AppLog.Warn("forum", "发布动态失败：" + ex);
-        }
-        finally
-        {
-            UpdateCooldowns();
-        }
+        if (ReferenceEquals(site, _site)) return;
+        _site = site;
+        _selectedPost = null;
+        _selectedCard = null;
+        UpdateForumChips();
+        ShowDetailEmpty();
+        _ = LoadFeedAsync();
     }
 
     private async Task LoadFeedAsync()
     {
-        ShowBusy("正在读取动态…");
+        var generation = ++_loadGeneration;
+        ShowFeedBusy("正在读取 " + _site.Name + "…");
+        FeedEmpty.Visibility = Visibility.Collapsed;
+        StatusText.Text = "正在读取 " + _site.Name + "…";
+
         try
         {
-            var feed = await Task.Run(() => LumenRuntime.Forum.FeedAsync(LumenRuntime.Accounts.Selected));
-            await RenderFeedAsync(feed.Feed);
+            var feed = await FetchAsync<ForumFeed>(_site.FeedUrl, _site.FeedScript, generation);
+            if (generation != _loadGeneration) return;
+            if (feed is null)
+            {
+                ShowFeedEmpty("没有读取到主题。站点可能要求先登录，或暂时限制了访问。");
+                return;
+            }
+
+            RenderFeed(feed);
+            UpdateLoginState(feed.LoggedIn, feed.User);
+            StatusText.Text = _site.Name + " · 已更新 " + DateTime.Now.ToString("HH:mm");
         }
         catch (Exception ex)
         {
-            StatusText.Text = "动态读取失败：" + Human(ex);
-            AppLog.Warn("forum", "读取动态失败：" + ex);
+            if (generation != _loadGeneration) return;
+            AppLog.Error("forum", "读取论坛列表失败", ex);
+            ShowFeedEmpty("读取失败：" + ex.Message);
+        }
+    }
+
+    private async Task<T?> FetchAsync<T>(string url, string script, int generation) where T : class
+    {
+        await _fetchLock.WaitAsync();
+        try
+        {
+            if (generation != _loadGeneration) return null;
+            await EnsureFetcherAsync();
+            var core = _core;
+            if (core is null) return null;
+
+            var navigation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs args)
+                => navigation.TrySetResult(args.IsSuccess);
+
+            core.NavigationCompleted += OnCompleted;
+            try
+            {
+                core.Navigate(url);
+                await navigation.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                core.NavigationCompleted -= OnCompleted;
+            }
+
+            // 站点列表是服务端渲染，但头像 / 图片 / 懒加载文字会晚一拍；留一点时间再取 DOM。
+            await Task.Delay(550);
+            if (generation != _loadGeneration) return null;
+
+            var raw = await core.ExecuteScriptAsync(script);
+            if (string.IsNullOrWhiteSpace(raw) || raw == "null") return null;
+            var json = JsonSerializer.Deserialize<string>(raw);
+            if (string.IsNullOrWhiteSpace(json) || json == "null") return null;
+            return JsonSerializer.Deserialize<T>(json, JsonOptions);
         }
         finally
         {
-            HideBusy();
+            _fetchLock.Release();
         }
     }
 
-    /// <summary>分批搭建动态卡片（每批 6 张让出一帧），避免几十条动态把 UI 线程一次堵死。</summary>
-    private async Task RenderFeedAsync(List<ForumMomentDto> moments)
+    /// <summary>
+    /// WebView2 的缓存/登录态目录。默认仍在 %LOCALAPPDATA%，但用 --data-root（便携/测试）
+    /// 启动时跟着数据目录走，否则环境变量指向的目录写不进去，WebView2 初始化会失败。
+    /// </summary>
+    private static string WebViewDataFolder()
     {
-        var token = ++_renderToken;
-        FeedList.Children.Clear();
-        HideBusy();
-        if (moments.Count == 0)
+        var dataRoot = NovaLink.Lumen.Startup.StartupOptions.Current.DataRoot;
+        return dataRoot is null
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NovaLink Lumen", "WebView2")
+            : Path.Combine(dataRoot, "WebView2");
+    }
+    private async Task EnsureFetcherAsync()
+    {
+        if (_core is not null) return;
+
+        var webViewData = WebViewDataFolder();
+        Directory.CreateDirectory(webViewData);
+        // 官方支持的环境变量：把全部 WebView2（隐藏抓取器和登录弹窗）固定到启动器数据目录，
+        // 站点 Cookie 才会在下次启动后保留，实现论坛账号免登录。
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", webViewData);
+
+        var web = new WebView2
         {
-            FeedList.Children.Add(EmptyCard("还没有动态", "分享此刻的想法，让论坛像朋友圈一样流动。"));
+            Width = 2,
+            Height = 2,
+            Opacity = 0,
+            IsHitTestVisible = false,
+            DefaultBackgroundColor = Microsoft.UI.Colors.Transparent
+        };
+        FetcherHost.Children.Add(web);
+        await web.EnsureCoreWebView2Async();
+        var core = web.CoreWebView2;
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.IsZoomControlEnabled = false;
+        core.NewWindowRequested += (s, e) =>
+        {
+            e.Handled = true;
+            if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) _ = Launcher.LaunchUriAsync(uri);
+        };
+        _fetcher = web;
+        _core = core;
+    }
+
+    private void RenderFeed(ForumFeed feed)
+    {
+        FeedList.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(FeedList));
+        _selectedCard = null;
+        var items = feed.Items ?? new List<ForumPost>();
+        FeedCountText.Text = items.Count == 0
+            ? "没有主题"
+            : items.Count + " 篇 · 刚刚更新";
+
+        if (items.Count == 0)
+        {
+            ShowFeedEmpty(feed.LoggedIn
+                ? "这个站点暂时没有返回主题，稍后刷新试试。"
+                : "需要先在站点内登录，才能读取到主题。");
             return;
         }
-        var built = 0;
-        foreach (var moment in moments)
+
+        FeedBusy.Visibility = Visibility.Collapsed;
+        FeedEmpty.Visibility = Visibility.Collapsed;
+        for (var index = 0; index < items.Count; index++)
         {
-            if (token != _renderToken) return;
-            var card = new Border { Style = StyleOf("GlassCard"), Padding = new Thickness(20, 16, 20, 16) };
-            var stack = new StackPanel { Spacing = 10 };
-
-            var head = new Grid { ColumnSpacing = 11 };
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var avatar = AvatarVisual(moment.Author.Name, moment.Author.Avatar, 38);
-            head.Children.Add(avatar);
-
-            var who = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            var name = new TextBlock { Text = moment.Author.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("BrushText") };
-            name.Tapped += async (_, e) =>
-            {
-                e.Handled = true;
-                await ShowProfileAsync(moment.Author.Key);
-            };
-            who.Children.Add(name);
-            who.Children.Add(new TextBlock { Text = KindLabel(moment.Author.Kind), FontSize = 10.5, Foreground = Res("BrushTextTertiary") });
-            Grid.SetColumn(who, 1);
-            head.Children.Add(who);
-
-            var time = new TextBlock { Text = Relative(moment.Created), FontSize = 10.5, Foreground = Res("BrushTextTertiary"), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(time, 2);
-            head.Children.Add(time);
-            stack.Children.Add(head);
-
-            stack.Children.Add(new TextBlock
-            {
-                Text = moment.Body,
-                FontSize = 13.5,
-                Foreground = Res("BrushText"),
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 23,
-                Margin = new Thickness(49, 0, 0, 0)
-            });
-
-            if (moment.Comments.Count > 0)
-            {
-                var comments = new StackPanel { Spacing = 8, Margin = new Thickness(49, 2, 0, 0) };
-                foreach (var comment in moment.Comments)
-                    comments.Children.Add(CommentRow(comment));
-                stack.Children.Add(comments);
-            }
-
-            var composer = new Grid { ColumnSpacing = 8, Margin = new Thickness(49, 4, 0, 0) };
-            composer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            composer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var box = new TextBox
-            {
-                PlaceholderText = "留下评论…",
-                Height = 36,
-                FontSize = 12.5,
-                Style = StyleOf("FieldBox"),
-                VerticalContentAlignment = VerticalAlignment.Center
-            };
-            var send = new Button
-            {
-                Content = "评论",
-                Style = StyleOf("GhostButton"),
-                Height = 36,
-                Padding = new Thickness(16, 0, 16, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            send.IsEnabled = IsAuthenticated;
-            send.Click += async (_, _) =>
-            {
-                var text = box.Text.Trim();
-                if (text.Length < 1) return;
-                if (!IsAuthenticated)
-                {
-                    await MessageDialog.ShowAsync(XamlRoot, "需要登录", ForumService.LoginHint + "。");
-                    return;
-                }
-                send.IsEnabled = false;
-                try
-                {
-                    var result = await LumenRuntime.Forum.CommentMomentAsync(LumenRuntime.Accounts.Selected, moment.Id, text);
-                    if (result.Pending)
-                        await MessageDialog.ShowAsync(XamlRoot, "评论已提交审核", "AI 审核通过后会显示出来。");
-                    else if (!result.Ok)
-                        await MessageDialog.ShowAsync(XamlRoot, "未能评论", result.Msg ?? result.AiReason ?? "服务端拒绝了这条评论。");
-                    else
-                    {
-                        _commentCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(60);
-                        await LoadFeedAsync();
-                    }
-                }
-                catch (ApiException ex) when (ex.StatusCode == 429)
-                {
-                    _commentCooldownUntil = DateTimeOffset.UtcNow.AddSeconds(60);
-                    await MessageDialog.ShowAsync(XamlRoot, "评论太快了", "每条评论之间需要间隔 60 秒。");
-                }
-                catch (Exception ex)
-                {
-                    await MessageDialog.ShowAsync(XamlRoot, "评论失败", Human(ex));
-                }
-                finally
-                {
-                    send.IsEnabled = true;
-                }
-            };
-            composer.Children.Add(box);
-            Grid.SetColumn(send, 1);
-            composer.Children.Add(send);
-            stack.Children.Add(composer);
-
-            card.Child = GlassSurface(stack);
+            var post = items[index];
+            if (string.IsNullOrWhiteSpace(post.Title) || string.IsNullOrWhiteSpace(post.Url)) continue;
+            var card = BuildFeedCard(post, index);
             FeedList.Children.Add(card);
-            Motion.RowIn(card, built);
-            if (++built % 6 == 0) await UiYield.NextFrameAsync();
         }
+        // 换站/刷新后列表重建，滚动位置必须回到顶部，否则第一条会被滚到标题栏下面。
+        // ChangeView 在列表还没测量完时会被忽略，所以先强制布局，再排一次低优先级复位。
+        FeedScroll.UpdateLayout();
+        FeedScroll.ChangeView(null, 0, null, true);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            FeedScroll.ChangeView(null, 0, null, true));
+        GlassPanes.RescanActive();
     }
 
-    private FrameworkElement CommentRow(ForumCommentDto comment)
+    private Border BuildFeedCard(ForumPost post, int index)
     {
-        var grid = new Grid { ColumnSpacing = 8 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var avatar = AvatarVisual(comment.Author.Name, comment.Author.Avatar, 24);
-        avatar.VerticalAlignment = VerticalAlignment.Top;
-        grid.Children.Add(avatar);
-        var stack = new StackPanel { Spacing = 2 };
-        var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        meta.Children.Add(new TextBlock { Text = comment.Author.Name, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = Res("BrushMint") });
-        meta.Children.Add(new TextBlock { Text = Relative(comment.Created), FontSize = 10.5, Foreground = Res("BrushTextTertiary") });
-        stack.Children.Add(meta);
-        stack.Children.Add(new TextBlock
+        var card = new Border
         {
-            Text = comment.Body,
-            FontSize = 12.5,
-            Foreground = Res("BrushTextSecondary"),
+            Style = (Style)Application.Current.Resources["GlassRow"],
+            Padding = new Thickness(12, 11, 12, 11),
+            Tag = post
+        };
+        GlassPanes.Watch(card);
+        AutomationProperties.SetAutomationId(card, "ForumPost" + index);
+        AutomationProperties.SetName(card, post.Title ?? "主题");
+
+        var layout = new Grid { ColumnSpacing = 11 };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var avatar = BuildAvatar(post.Avatar, post.Author, post.Title, 38);
+        layout.Children.Add(avatar);
+
+        var text = new StackPanel { Spacing = 5 };
+        Grid.SetColumn(text, 1);
+
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var category = Label(string.IsNullOrWhiteSpace(post.Category) ? _site.Name : post.Category!, "TextSmall");
+        category.Foreground = ThemeManager.BrushAccent;
+        category.FontSize = 10.5;
+        top.Children.Add(category);
+        var time = Label(post.Time ?? "", "TextSmall");
+        time.FontSize = 10.5;
+        time.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(time, 1);
+        top.Children.Add(time);
+        text.Children.Add(top);
+
+        var title = new TextBlock
+        {
+            Text = post.Title ?? "",
+            FontSize = 14.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = ThemeManager.BrushText,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20
-        });
-        Grid.SetColumn(stack, 1);
-        grid.Children.Add(stack);
-        return grid;
+            MaxLines = 2,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        text.Children.Add(title);
+
+        if (!string.IsNullOrWhiteSpace(post.Summary))
+        {
+            var summary = new TextBlock
+            {
+                Text = post.Summary,
+                FontSize = 12,
+                Foreground = ThemeManager.BrushTextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                LineHeight = 18
+            };
+            text.Children.Add(summary);
+        }
+
+        var bottom = new Grid();
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var author = Label(string.IsNullOrWhiteSpace(post.Author) ? "社区成员" : post.Author!, "TextSmall");
+        author.FontSize = 10.5;
+        bottom.Children.Add(author);
+        var stats = Label(post.Stats ?? "", "TextSmall");
+        stats.FontSize = 10.5;
+        stats.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(stats, 1);
+        bottom.Children.Add(stats);
+        text.Children.Add(bottom);
+
+        layout.Children.Add(text);
+        card.Child = layout;
+        card.Tapped += (_, _) => _ = OpenThreadAsync(post, card);
+        return card;
     }
 
-    private async Task ShowProfileAsync(string key)
+    private async Task OpenThreadAsync(ForumPost post, Border? card = null)
     {
-        if (string.IsNullOrWhiteSpace(key)) return;
+        _selectedPost = post;
+        if (card is not null) MarkSelected(card);
+        ShowDetailBusy("正在读取主题…");
+        var generation = ++_loadGeneration;
+        StatusText.Text = "正在读取《" + post.Title + "》…";
+
         try
         {
-            var result = await LumenRuntime.Forum.ProfileAsync(key);
-            var profile = result.Profile;
-            if (profile is null)
+            var thread = await FetchAsync<ForumThread>(post.Url!, _site.ThreadScript, generation);
+            if (generation != _loadGeneration) return;
+            if (thread is null || string.IsNullOrWhiteSpace(thread.Title))
             {
-                await MessageDialog.ShowAsync(XamlRoot, "用户不存在", "这个论坛身份还没有留下观点。");
+                ShowDetailError("这个主题没有读取到内容", "站点要求登录，或限制了直接访问。登录后重试即可。", post);
                 return;
             }
-            var modal = GlassModal.Show(profile.Name, KindLabel(profile.Kind), 430);
-            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-            head.Children.Add(AvatarVisual(profile.Name, profile.Avatar, 64));
-            var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = profile.Name, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = Res("BrushText") });
-            info.Children.Add(new TextBlock { Text = profile.PostCount + " 次观点", FontSize = 12, Foreground = Res("BrushTextSecondary") });
-            head.Children.Add(info);
-            modal.Body.Children.Add(head);
-            modal.PrimaryText = "关闭";
-            modal.HideSecondary();
-            await modal.WaitAsync();
-        }
-        catch (ApiException ex) when (ex.StatusCode == 404)
-        {
-            await MessageDialog.ShowAsync(XamlRoot, "用户不存在", "这个论坛身份还没有留下观点。");
+            RenderThread(thread, post);
+            StatusText.Text = _site.Name + " · " + thread.Title;
         }
         catch (Exception ex)
         {
-            await MessageDialog.ShowAsync(XamlRoot, "无法读取主页", Human(ex));
-            AppLog.Warn("forum", "读取论坛主页失败：" + ex);
+            if (generation != _loadGeneration) return;
+            AppLog.Error("forum", "读取论坛主题失败", ex);
+            ShowDetailError("读取主题失败", ex.Message, post);
         }
     }
 
-    private static TextBox Field(string placeholder, double height, bool multiline = false) => new()
+    private void RenderThread(ForumThread thread, ForumPost source)
     {
-        PlaceholderText = placeholder,
-        Height = height,
-        AcceptsReturn = multiline,
-        TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
-        Style = StyleOf("FieldBox"),
-        VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center
-    };
+        DetailBody.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(DetailBody));
+        DetailEmpty.Visibility = Visibility.Collapsed;
+        DetailBusy.Visibility = Visibility.Collapsed;
+        DetailScroll.Visibility = Visibility.Visible;
 
-    private static FrameworkElement AvatarVisual(string name, string url, double size)
-    {
-        var root = new Grid { Width = size, Height = size };
-        // 头像占位块：主题 accent 淡底 + 主题描边，浅色下不再是"浅薄荷底 + 近白字"。
-        var letter = new Border
+        var header = new StackPanel { Spacing = 9 };
+        var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        meta.Children.Add(Pill(string.IsNullOrWhiteSpace(thread.Category) ? "主题" : thread.Category!));
+        meta.Children.Add(Label(thread.Time ?? source.Time ?? "", "TextSmall"));
+        header.Children.Add(meta);
+
+        var title = new TextBlock
         {
-            CornerRadius = new CornerRadius(size * 0.3),
-            Background = Res("BrushSelected"),
-            BorderBrush = Res("BrushBorderSubtle"),
-            BorderThickness = new Thickness(1),
-            Child = new TextBlock
+            Text = thread.Title ?? source.Title ?? "",
+            FontSize = 25,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = ThemeManager.BrushText,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 34,
+            IsTextSelectionEnabled = true
+        };
+        AutomationProperties.SetAutomationId(title, "ForumThreadTitle");
+        header.Children.Add(title);
+
+        var authorRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        authorRow.Children.Add(BuildAvatar(thread.Avatar ?? source.Avatar, thread.Author ?? source.Author, thread.Title, 34));
+        var authorStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        authorStack.Children.Add(Label(string.IsNullOrWhiteSpace(thread.Author) ? (source.Author ?? "社区成员") : thread.Author!, "TextBody"));
+        var authorMeta = Label("来自 " + _site.Name, "TextSmall");
+        authorMeta.FontSize = 10.5;
+        authorStack.Children.Add(authorMeta);
+        authorRow.Children.Add(authorStack);
+        header.Children.Add(authorRow);
+        DetailBody.Children.Add(header);
+        DetailBody.Children.Add(Divider());
+
+        var body = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(thread.Body)
+                ? "这个主题的正文需要在社区页面内查看（可能需要登录）。"
+                : thread.Body,
+            FontSize = 13.5,
+            Foreground = ThemeManager.BrushText,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 24,
+            IsTextSelectionEnabled = true
+        };
+        DetailBody.Children.Add(body);
+
+        if (thread.Images is { Count: > 0 })
+        {
+            var images = new StackPanel { Spacing = 10, Margin = new Thickness(0, 6, 0, 4) };
+            foreach (var url in thread.Images.Take(8))
             {
-                Text = Initial(name),
-                FontSize = size * 0.42,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Res("BrushMint"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                var image = RemoteImage(url, 440);
+                if (image is null) continue;
+                var frame = new Border
+                {
+                    CornerRadius = new CornerRadius(14),
+                    Background = ThemeManager.Brush("BrushGlassFaint", ThemeManager.ControlFill),
+                    BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder),
+                    BorderThickness = new Thickness(1),
+                    Child = image,
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                // 帖子配图点开看大图：和模组截图同一个查看器（先缩略图、原图加载好再淡入）。
+                var imageUrl = url;
+                frame.Tapped += (_, _) => ImageViewer.ShowFullscreen(imageUrl);
+                Motion.Hover(frame, 1.01f, 0f);
+                ToolTipService.SetToolTip(frame, "点击查看大图");
+                images.Children.Add(frame);
             }
-        };
-        root.Children.Add(letter);
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            var image = new Image { Stretch = Stretch.UniformToFill, Source = new BitmapImage(new Uri(url)) };
-            var clipped = new Border
-            {
-                CornerRadius = new CornerRadius(size * 0.3),
-                BorderBrush = Res("BrushBorderSubtle"),
-                BorderThickness = new Thickness(1),
-                Child = image
-            };
-            image.ImageFailed += (_, _) => clipped.Visibility = Visibility.Collapsed;
-            root.Children.Add(clipped);
+            if (images.Children.Count > 0) DetailBody.Children.Add(images);
         }
-        return root;
-    }
 
-    private static string Initial(string name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return "?";
-        return char.ToUpperInvariant(name.Trim()[0]).ToString();
-    }
+        // ---------- 回复：先放一屏，剩下的点「显示更多」再抓（Discuz 每页 10 条左右） ----------
+        _threadUrl = source.Url;
+        _threadPage = 1;
+        _pendingReplies.Clear();
+        var replies = thread.Replies ?? new List<ForumReply>();
+        _replyCount = replies.Count;
+        var firstBatch = replies.Take(RepliesPerBatch).ToList();
+        _pendingReplies.AddRange(replies.Skip(firstBatch.Count));
 
-    private static TextBlock Dot() => new()
-    {
-        Text = "·",
-        FontSize = 11,
-        Foreground = Res("BrushTextTertiary")
-    };
-
-    /// <summary>空态卡片。faint=true 时用回复条目那一级淡玻璃（详情页里避免"卡中卡"）。</summary>
-    private static Border EmptyCard(string title, string text, bool faint = false)
-    {
-        var stack = new StackPanel { Spacing = 5 };
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Res("BrushText"), HorizontalAlignment = HorizontalAlignment.Center });
-        stack.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = Res("BrushTextSecondary"), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
-        if (faint)
+        if (replies.Count > 0)
         {
-            // 与回复条目同一配方，保证详情页里所有"条目级"卡片只有一层细描边。
-            return new Border
+            DetailBody.Children.Add(Divider());
+            _replyHeader = Label("回复 · " + ThreadsHint(replies.Count), "TextSectionTitle");
+            _replyHeader.FontSize = 16;
+            DetailBody.Children.Add(_replyHeader);
+
+            _replyPanel = new StackPanel { Spacing = 8 };
+            foreach (var reply in firstBatch) _replyPanel.Children.Add(BuildReplyCard(reply));
+            DetailBody.Children.Add(_replyPanel);
+
+            _replyMore = new Button
             {
-                Background = Res("BrushGlassFaint"),
-                BorderBrush = Res("BrushBorderSubtle"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(20, 18, 20, 18),
-                Child = stack
+                Content = "显示更多回复",
+                Style = (Style)Application.Current.Resources["GhostButton"],
+                Height = 36,
+                Padding = new Thickness(18, 0, 18, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
             };
+            AutomationProperties.SetAutomationId(_replyMore, "ForumReplyMore");
+            _replyMore.Click += async (_, _) => await LoadMoreRepliesAsync();
+            // 本页就把回复显示完了、而且不满一页，说明没有下一页，就别摆一个点了没反应的按钮。
+            if (_pendingReplies.Count > 0 || replies.Count >= RepliesPerBatch)
+                DetailBody.Children.Add(_replyMore);
         }
-        return new Border
+
+        var actions = new StackPanel
         {
-            Style = StyleOf("GlassCard"),
-            Padding = new Thickness(24, 26, 24, 26),
-            Child = GlassSurface(stack)
+            Orientation = Orientation.Horizontal,
+            Spacing = 9,
+            Margin = new Thickness(0, 10, 0, 0)
         };
-    }
-
-    /// <summary>卡片统一外壳：直接返回内容容器（用户要求去掉顶部高光横线）。</summary>
-    private static FrameworkElement GlassSurface(FrameworkElement content) => content;
-
-    /// <summary>标签页切换内容区时的统一淡入时长（落在 180–260ms 区间）。</summary>
-    private const int TabFadeMs = 220;
-
-    private static void FadeIn(FrameworkElement element, int durationMs = TabFadeMs)
-    {
-        if (element is null) return;
-        element.Opacity = 0;
-        var story = new Storyboard();
-        var fade = new DoubleAnimation
+        var replyButton = new Button
         {
-            From = 0,
-            To = 1,
-            Duration = new Duration(TimeSpan.FromMilliseconds(durationMs)),
-            EnableDependentAnimation = true,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            Content = "在社区回复",
+            Style = (Style)Application.Current.Resources["AccentButton"],
+            Height = 40,
+            Padding = new Thickness(20, 0, 20, 0)
         };
-        Storyboard.SetTarget(fade, element);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        story.Children.Add(fade);
-        story.Begin();
+        replyButton.Click += (_, _) => OpenCommunityModal(_site.ComposeUrl, "在 " + _site.Name + " 发帖", "发布内容会保存在社区站点里。");
+        actions.Children.Add(replyButton);
+
+        var external = new Button
+        {
+            Content = "浏览器打开",
+            Style = (Style)Application.Current.Resources["GhostButton"],
+            Height = 40,
+            Padding = new Thickness(18, 0, 18, 0)
+        };
+        external.Click += (_, _) => _ = Launcher.LaunchUriAsync(new Uri(threadTitleUrl(_site, source)));
+        actions.Children.Add(external);
+        DetailBody.Children.Add(actions);
+
+        if (DetailScroll.Content is FrameworkElement)
+        {
+            DetailScroll.ChangeView(null, 0, null, true);
+        }
     }
 
-    private static string KindLabel(string kind) => kind switch
-    {
-        "novalink_microsoft" => "NovaLink · Microsoft",
-        "novalink" => "NovaLink",
-        "microsoft" => "Microsoft",
-        "system" => "NovaLink",
-        _ => "离线账户"
-    };
+    private static string threadTitleUrl(ForumSite site, ForumPost post) => post.Url ?? site.Url;
 
-    private static string Relative(long value)
+    private void ShowFeedBusy(string text)
     {
-        if (value <= 0) return "";
-        if (value > 1_000_000_000_000) value /= 1000;
-        DateTimeOffset time;
-        try { time = DateTimeOffset.FromUnixTimeSeconds(value).ToLocalTime(); }
-        catch { return ""; }
-        var span = DateTimeOffset.Now - time;
-        if (span.TotalSeconds < 60) return "刚刚";
-        if (span.TotalMinutes < 60) return (int)span.TotalMinutes + " 分钟前";
-        if (span.TotalHours < 24) return (int)span.TotalHours + " 小时前";
-        if (span.TotalDays < 7) return (int)span.TotalDays + " 天前";
-        return time.ToString("yyyy年M月d日");
+        FeedBusyText.Text = text;
+        FeedBusy.Visibility = Visibility.Visible;
+        FeedEmpty.Visibility = Visibility.Collapsed;
     }
 
-    private static string Human(Exception ex)
+    private void ShowFeedEmpty(string text)
     {
-        if (ex is InvalidOperationException) return ex.Message;
-        if (ex is ApiException api) return api.Message;
-        return string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+        FeedBusy.Visibility = Visibility.Collapsed;
+        FeedEmptyText.Text = text;
+        FeedEmpty.Visibility = Visibility.Visible;
+        FeedCountText.Text = "没有可用主题";
+        StatusText.Text = text;
     }
 
-    private static Brush Res(string key)
+    private void ShowDetailEmpty()
+    {
+        DetailScroll.Visibility = Visibility.Collapsed;
+        DetailBusy.Visibility = Visibility.Collapsed;
+        DetailEmpty.Visibility = Visibility.Visible;
+    }
+
+    private void ShowDetailBusy(string text)
+    {
+        DetailBusyText.Text = text;
+        DetailEmpty.Visibility = Visibility.Collapsed;
+        DetailScroll.Visibility = Visibility.Collapsed;
+        DetailBusy.Visibility = Visibility.Visible;
+    }
+
+    private void ShowDetailError(string title, string message, ForumPost? post)
+    {
+        DetailBody.Children.Clear();
+        DispatcherQueue.TryEnqueue(() => Motion.StaggerIn(DetailBody));
+        DetailEmpty.Visibility = Visibility.Collapsed;
+        DetailBusy.Visibility = Visibility.Collapsed;
+        DetailScroll.Visibility = Visibility.Visible;
+
+        var stack = new StackPanel { Spacing = 12, Margin = new Thickness(0, 40, 0, 0) };
+        var icon = new FontIcon { Glyph = "\uE774", FontSize = 26, Foreground = ThemeManager.Brush("BrushWarn", ThemeManager.Accent) };
+        stack.Children.Add(icon);
+        var heading = new TextBlock
+        {
+            Text = title,
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = ThemeManager.BrushText,
+            TextWrapping = TextWrapping.Wrap
+        };
+        stack.Children.Add(heading);
+        stack.Children.Add(new TextBlock
+        {
+            Text = message,
+            FontSize = 13,
+            Foreground = ThemeManager.BrushTextSecondary,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9 };
+        var login = new Button
+        {
+            Content = "登录后重试",
+            Style = (Style)Application.Current.Resources["AccentButton"],
+            Height = 40,
+            Padding = new Thickness(20, 0, 20, 0)
+        };
+        login.Click += (_, _) => OpenLoginModal();
+        actions.Children.Add(login);
+        var external = new Button
+        {
+            Content = "在浏览器打开",
+            Style = (Style)Application.Current.Resources["GhostButton"],
+            Height = 40,
+            Padding = new Thickness(18, 0, 18, 0)
+        };
+        external.Click += (_, _) =>
+        {
+            var url = post?.Url ?? _site.Url;
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri)) _ = Launcher.LaunchUriAsync(uri);
+        };
+        actions.Children.Add(external);
+        stack.Children.Add(actions);
+        DetailBody.Children.Add(stack);
+    }
+
+    private void MarkSelected(Border card)
+    {
+        if (_selectedCard is not null && !ReferenceEquals(_selectedCard, card))
+        {
+            _selectedCard.BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder);
+            _selectedCard.Background = ThemeManager.Brush("BrushGlassFaint", ThemeManager.ControlFill);
+        }
+        _selectedCard = card;
+        card.BorderBrush = ThemeManager.BrushAccent;
+        card.Background = ThemeManager.Brush("BrushNavSelected", ThemeManager.ControlFill);
+    }
+
+    private void UpdateLoginState(bool loggedIn, string? user)
+    {
+        LoginText.Text = loggedIn && !string.IsNullOrWhiteSpace(user)
+            ? user!
+            : loggedIn ? "已登录" : "登录社区";
+        ToolTipService.SetToolTip(LoginButton, loggedIn
+            ? "已登录 " + _site.Name + "，点击可管理账号"
+            : "登录 " + _site.Name + "，Cookie 会保存在本机");
+    }
+
+    private void Login_Click(object sender, RoutedEventArgs e) => OpenLoginModal();
+
+    private void OpenLoginModal() => OpenCommunityModal(
+        _site.LoginUrl,
+        "登录 " + _site.Name,
+        "登录状态会保存在本机，下次打开启动器仍然有效。");
+
+    private void Compose_Click(object sender, RoutedEventArgs e) => OpenCommunityModal(
+        _site.ComposeUrl,
+        "在 " + _site.Name + " 发帖",
+        "发布会话与登录态共用，关掉窗口后主题会重新读取。");
+
+    private void OpenCommunityModal(string url, string title, string subtitle)
+    {
+        WebView2? web = null;
+        try
+        {
+            var modal = GlassModal.Show(title, subtitle, 980);
+            modal.HideButtons();
+            var height = Math.Max(420, Math.Min(560, MainWindow.Current is null ? 520 : 520));
+            web = new WebView2
+            {
+                Height = height,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                DefaultBackgroundColor = Microsoft.UI.Colors.Transparent
+            };
+            modal.Body.Children.Add(web);
+            var target = web;
+            modal.Closed += async () =>
+            {
+                try { target.Close(); } catch { }
+                // 登录/发帖窗口关闭后再刷新，才能读到站点刚写入的 Cookie。
+                // Closed 是 Action 事件，async 回调等于 async void，异常必须在这里兜住。
+                try
+                {
+                    await Task.Delay(600);
+                    await RefreshAfterCommunityAsync();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("forum", "关闭社区窗口后刷新失败", ex);
+                }
+            };
+
+            _ = InitializeModalWebAsync(target, modal, url);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("forum", "打开社区窗口失败", ex);
+            StatusText.Text = "无法打开社区窗口：" + ex.Message;
+            try { web?.Close(); } catch { }
+        }
+    }
+
+    private async Task InitializeModalWebAsync(WebView2 web, GlassModal modal, string url)
     {
         try
         {
-            if (Application.Current.Resources[key] is Brush brush) return brush;
+            var webViewData = WebViewDataFolder();
+            Directory.CreateDirectory(webViewData);
+            Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", webViewData);
+            await web.EnsureCoreWebView2Async();
+            var core = web.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+            core.NewWindowRequested += (s, e) =>
+            {
+                e.Handled = true;
+                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) _ = Launcher.LaunchUriAsync(uri);
+            };
+            core.Navigate(url);
         }
-        catch { }
-        return new SolidColorBrush(Colors.White);
+        catch (Exception ex)
+        {
+            AppLog.Error("forum", "社区窗口初始化失败", ex);
+            if (!modal.IsClosed)
+            {
+                modal.Body.Children.Add(new TextBlock
+                {
+                    Text = "内嵌窗口启动失败：" + ex.Message + "\n可以改用系统浏览器登录。",
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = ThemeManager.BrushTextSecondary
+                });
+            }
+        }
     }
 
-    private static Style StyleOf(string key)
+    private async Task RefreshAfterCommunityAsync()
     {
-        if (Application.Current.Resources[key] is Style style) return style;
-        throw new InvalidOperationException("缺少样式：" + key);
+        try
+        {
+            await LoadFeedAsync();
+            if (_selectedPost is { } selected)
+            {
+                var card = FeedList.Children.OfType<Border>()
+                    .FirstOrDefault(x => ReferenceEquals(x.Tag, selected));
+                if (card is not null) _ = OpenThreadAsync(selected, card);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("forum", "社区操作后刷新失败", ex);
+        }
     }
+
+    private void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        _ = LoadFeedAsync();
+        if (_selectedPost is { } selected)
+        {
+            var card = FeedList.Children.OfType<Border>()
+                .FirstOrDefault(x => ReferenceEquals(x.Tag, selected));
+            _ = OpenThreadAsync(selected, card);
+        }
+    }
+
+    private void OpenExternal_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _selectedPost?.Url ?? _site.Url;
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri)) _ = Launcher.LaunchUriAsync(uri);
+    }
+
+    private static TextBlock Label(string text, string styleKey) => new()
+    {
+        Text = text,
+        Style = (Style)Application.Current.Resources[styleKey],
+        TextWrapping = TextWrapping.NoWrap,
+        TextTrimming = TextTrimming.CharacterEllipsis
+    };
+
+    private static Border Pill(string text) => new()
+    {
+        CornerRadius = new CornerRadius(7),
+        Padding = new Thickness(9, 3, 9, 3),
+        Background = ThemeManager.Brush("BrushAccentSoft", ThemeManager.ControlFill),
+        VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            Foreground = ThemeManager.BrushAccent
+        }
+    };
+
+    private static Border Divider() => new()
+    {
+        Height = 1,
+        Margin = new Thickness(0, 8, 0, 4),
+        Background = ThemeManager.Brush("BrushBorderSubtle", ThemeManager.ControlBorder)
+    };
+
+    private static FrameworkElement BuildAvatar(string? url, string? name, string? title, double size)
+    {
+        var border = new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size * 0.30),
+            Background = ThemeManager.Brush("BrushGlass", ThemeManager.ControlFill),
+            BorderBrush = ThemeManager.Brush("BrushGlassRim", ThemeManager.ControlBorder),
+            BorderThickness = new Thickness(1)
+        };
+        if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            try
+            {
+                border.Child = new Image
+                {
+                    Source = new BitmapImage(uri),
+                    Stretch = Stretch.UniformToFill
+                };
+                return border;
+            }
+            catch
+            {
+                // 头像失败就退回首字，不让列表因为一张远程图片起不来。
+            }
+        }
+        var initial = string.IsNullOrWhiteSpace(name) ? "N" : name.Trim()[..1];
+        border.Child = new TextBlock
+        {
+            Text = initial,
+            FontSize = size * 0.42,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = ThemeManager.BrushAccent,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        return border;
+    }
+
+    private Border BuildReplyCard(ForumReply reply)
+    {
+        var replyCard = new Border
+        {
+            Style = (Style)Application.Current.Resources["GlassRow"],
+            Padding = new Thickness(14, 12, 14, 12)
+        };
+        var replyLayout = new Grid { ColumnSpacing = 10 };
+        replyLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        replyLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        replyLayout.Children.Add(BuildAvatar(reply.Avatar, reply.Author, reply.Author, 30));
+
+        var replyText = new StackPanel { Spacing = 4 };
+        Grid.SetColumn(replyText, 1);
+        var replyTop = new Grid();
+        replyTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        replyTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var replyAuthor = Label(string.IsNullOrWhiteSpace(reply.Author) ? "社区成员" : reply.Author!, "TextBody");
+        replyAuthor.FontSize = 12.5;
+        replyTop.Children.Add(replyAuthor);
+        var replyTime = Label(reply.Time ?? "", "TextSmall");
+        replyTime.FontSize = 10.5;
+        Grid.SetColumn(replyTime, 1);
+        replyTop.Children.Add(replyTime);
+        replyText.Children.Add(replyTop);
+        replyText.Children.Add(new TextBlock
+        {
+            Text = reply.Body ?? "",
+            FontSize = 12.5,
+            Foreground = ThemeManager.BrushTextSecondary,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20,
+            IsTextSelectionEnabled = true
+        });
+        replyLayout.Children.Add(replyText);
+        replyCard.Child = replyLayout;
+        return replyCard;
+    }
+
+    private static string ThreadsHint(int count) => count <= 0 ? "还没有回复" : count + " 条";
+
+    /// <summary>「显示更多回复」：先把本页没显示的补齐，再按页抓下一页。</summary>
+    private async Task LoadMoreRepliesAsync()
+    {
+        if (_replyPanel is null || _replyMore is null) return;
+        _replyMore.IsEnabled = false;
+        _replyMore.Content = "正在加载…";
+        try
+        {
+            if (_pendingReplies.Count > 0)
+            {
+                var batch = _pendingReplies.Take(RepliesPerBatch).ToList();
+                _pendingReplies.RemoveRange(0, batch.Count);
+                AddReplyCards(batch);
+                if (_pendingReplies.Count > 0) { ResetMoreButton(); return; }
+            }
+
+            var generation = _loadGeneration;
+            var page = ++_threadPage;
+            var thread = await FetchAsync<ForumThread>(PageUrl(_threadUrl ?? "", page), _site.ThreadScript, generation);
+            if (generation != _loadGeneration) return;
+            var replies = thread?.Replies ?? new List<ForumReply>();
+            if (replies.Count == 0)
+            {
+                _replyMore.Content = "没有更多回复了";
+                return;
+            }
+            AddReplyCards(replies);
+            if (replies.Count < RepliesPerBatch) _replyMore.Content = "没有更多回复了";
+            else ResetMoreButton();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("forum", "加载更多回复失败：" + ex.Message);
+            _replyMore.Content = "加载失败，点这里重试";
+            _replyMore.IsEnabled = true;
+        }
+    }
+
+    /// <summary>只给新加进来的几条做入场，已经在屏上的卡片不再重播（否则每点一次整块闪一下）。</summary>
+    private void AddReplyCards(IEnumerable<ForumReply> replies)
+    {
+        if (_replyPanel is null) return;
+        var index = 0;
+        foreach (var reply in replies)
+        {
+            var card = BuildReplyCard(reply);
+            _replyPanel.Children.Add(card);
+            Motion.RowIn(card, index++, 40);
+            _replyCount++;
+        }
+        if (_replyHeader is not null) _replyHeader.Text = "回复 · " + ThreadsHint(_replyCount);
+    }
+
+    private void ResetMoreButton()
+    {
+        if (_replyMore is null) return;
+        _replyMore.Content = "显示更多回复";
+        _replyMore.IsEnabled = true;
+    }
+
+    /// <summary>Discuz 分页地址：thread-123-1-1.html → thread-123-2-1.html；其它形式退回 ?page=N。</summary>
+    private static string PageUrl(string url, int page)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(url, @"-(\d+)-1-1\.html");
+        if (match.Success) return url.Replace(match.Value, "-" + match.Groups[1].Value + "-" + page + "-1.html");
+        return url + (url.Contains('?') ? "&" : "?") + "page=" + page;
+    }
+
+    private static Image? RemoteImage(string? url, double maxHeight)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+        try
+        {
+            return new Image
+            {
+                Source = new BitmapImage(uri),
+                Stretch = Stretch.Uniform,
+                MaxHeight = maxHeight,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ---------- 抓取脚本：只取 DOM，不注入任何站点逻辑 ----------
+
+    private const string KlpFeedScript = """
+(() => {
+  const clean = s => (s || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  const abs = u => { if (!u) return ''; try { return new URL(u, location.href).href; } catch { return ''; } };
+  const items = [...document.querySelectorAll('.feed-item')].slice(0, 36).map(el => {
+    const a = el.querySelector('.feed-title a');
+    const av = el.querySelector('.k-av img');
+    const img = el.querySelector('.feed-imgs img');
+    const stats = [...el.querySelectorAll('.feed-stat .k-mono')].map(x => clean(x.textContent)).filter(Boolean);
+    return {
+      title: clean(a && a.textContent),
+      url: abs(a && a.getAttribute('href')),
+      author: clean((el.querySelector('.feed-author') || {}).textContent),
+      category: clean((el.querySelector('.k-chip') || {}).textContent),
+      time: clean((el.querySelector('.feed-time') || {}).textContent),
+      summary: clean((el.querySelector('.feed-excerpt') || {}).textContent),
+      avatar: abs(av && (av.getAttribute('data-original') || av.getAttribute('src'))),
+      image: abs(img && (img.getAttribute('data-original') || img.getAttribute('src'))),
+      stats: stats.join(' · ')
+    };
+  }).filter(x => x.title && x.url);
+  const userEl = document.querySelector('.vwmy a') || document.querySelector('.klp-user-name');
+  return JSON.stringify({
+    loggedIn: typeof discuz_uid !== 'undefined' && String(discuz_uid) !== '0',
+    user: clean(userEl && userEl.textContent),
+    items
+  });
+})()
+""";
+
+    private const string KlpThreadScript = """
+(() => {
+  const clean = s => (s || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const abs = u => { if (!u) return ''; try { return new URL(u, location.href).href; } catch { return ''; } };
+  const readBody = root => {
+    const body = root.querySelector('.t_f') || root.querySelector('.pcb');
+    if (!body) return { text: '', images: [] };
+    const clone = body.cloneNode(true);
+    clone.querySelectorAll('.klpai,.tip,.attach_nopermission,.locked,script,style,.quote,.pstatus,.klp-replycredit').forEach(n => n.remove());
+    const images = [...clone.querySelectorAll('img')].map(i => abs(i.getAttribute('zoomfile') || i.getAttribute('file') || i.getAttribute('src')))
+      .filter(u => u && !u.includes('none.gif') && !u.startsWith('data:'));
+    return { text: clean(clone.innerText), images };
+  };
+  const first = readBody(document.querySelector('#postlist .klp-post-first') || document);
+  const authorEl = document.querySelector('.klp-ta-name a') || document.querySelector('.klp-author');
+  const avatarEl = document.querySelector('.klp-ta-av img') || document.querySelector('.klp-post-first .favatar img');
+  const timeEl = document.querySelector('[id^=authorposton] span[title]');
+  const path = [...document.querySelectorAll('#pt a')];
+  const replies = [...document.querySelectorAll('#postlist article.klp-floor')].map(el => {
+    const body = readBody(el);
+    const av = el.querySelector('.favatar img');
+    return {
+      author: clean((el.querySelector('.klp-author') || {}).textContent),
+      avatar: abs(av && (av.getAttribute('data-original') || av.getAttribute('src'))),
+      time: clean((el.querySelector('.klp-floor-meta em') || {}).textContent),
+      body: body.text
+    };
+  });
+  return JSON.stringify({
+    title: clean((document.querySelector('#thread_subject') || document.querySelector('h1')).textContent),
+    author: clean(authorEl && authorEl.textContent),
+    avatar: abs(avatarEl && (avatarEl.getAttribute('data-original') || avatarEl.getAttribute('src'))),
+    time: clean((timeEl && (timeEl.getAttribute('title') || timeEl.textContent)) || ''),
+    category: clean(path.length ? path[path.length - 1].textContent : ''),
+    body: first.text,
+    images: first.images,
+    replies,
+    loggedIn: typeof discuz_uid !== 'undefined' && String(discuz_uid) !== '0'
+  });
+})()
+""";
+
+    private const string MineBbsFeedScript = """
+(() => {
+  const clean = s => (s || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  const abs = u => { if (!u) return ''; try { return new URL(u, location.href).href; } catch { return ''; } };
+  const seen = new Set();
+  const items = [];
+  [...document.querySelectorAll('.node--forum')].forEach(node => {
+    const a = node.querySelector('a.node-extra-title') || node.querySelector('.node-extra-title a') || node.querySelector('.node-extra-title');
+    const title = clean(a && a.textContent);
+    const url = abs(a && a.getAttribute('href'));
+    if (!title || !url || seen.has(url)) return;
+    seen.add(url);
+    const av = node.querySelector('.node-extra-icon img');
+    const stats = [...node.querySelectorAll('.node-stats dd')].map(x => clean(x.textContent)).filter(Boolean);
+    items.push({
+      title,
+      url,
+      author: clean((node.querySelector('.node-extra-user .username') || {}).textContent),
+      category: clean((node.querySelector('.node-title') || {}).textContent),
+      time: clean((node.querySelector('.node-extra-date') || {}).textContent),
+      summary: clean((node.querySelector('.node-description') || {}).textContent),
+      avatar: abs(av && (av.getAttribute('data-src') || av.getAttribute('src'))),
+      image: '',
+      stats: stats.join(' · ')
+    });
+  });
+  const userEl = document.querySelector('.p-navgroup--member .p-navgroup-link--user .p-navgroup-linkText');
+  return JSON.stringify({
+    loggedIn: document.documentElement.dataset.loggedIn === 'true',
+    user: clean(userEl && userEl.textContent),
+    items
+  });
+})()
+""";
+
+    private const string MineBbsThreadScript = """
+(() => {
+  const clean = s => (s || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const abs = u => { if (!u) return ''; try { return new URL(u, location.href).href; } catch { return ''; } };
+  const read = root => {
+    if (!root) return { text: '', images: [] };
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('script,style,.js-quoteContainer,.bbCodeBlock--quote').forEach(n => n.remove());
+    const images = [...clone.querySelectorAll('img.bbImage')].map(i => abs(i.getAttribute('src')))
+      .filter(u => u && !u.startsWith('data:'));
+    return { text: clean(clone.innerText), images };
+  };
+  const messages = [...document.querySelectorAll('article.message')];
+  const first = messages[0];
+  const body = read(first && first.querySelector('.message-body .bbWrapper'));
+  const replies = messages.slice(1).map(m => {
+    const b = read(m.querySelector('.message-body .bbWrapper'));
+    return {
+      author: clean((m.querySelector('.message-name') || {}).textContent),
+      avatar: abs((m.querySelector('.message-userAvatar img') || {}).getAttribute('src')),
+      time: clean((m.querySelector('time') || {}).textContent),
+      body: b.text
+    };
+  });
+  const avatarEl = first && first.querySelector('.message-userAvatar img');
+  const path = [...document.querySelectorAll('.p-breadcrumbs li a')];
+  return JSON.stringify({
+    title: clean((document.querySelector('.p-title-value') || {}).textContent),
+    author: clean((first && first.getAttribute('data-author')) || (first && first.querySelector('.message-name') && first.querySelector('.message-name').textContent)),
+    avatar: abs(avatarEl && avatarEl.getAttribute('src')),
+    time: clean((first && first.querySelector('time') || {}).textContent),
+    category: clean(path.length ? path[path.length - 1].textContent : ''),
+    body: body.text,
+    images: body.images,
+    replies,
+    loggedIn: document.documentElement.dataset.loggedIn === 'true'
+  });
+})()
+""";
 }

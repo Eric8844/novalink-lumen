@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -45,6 +45,9 @@ public sealed class BackgroundMusicService : IDisposable
     private int _sampleRate = TargetSampleRate;
     private int _channels = 2;
     private int _index = -1;
+    /// <summary>在线曲目的显示标题（URL 本身没意义，不能拿文件名去显示）。</summary>
+    private string? _remoteTitle;
+    private string? _remoteUrl;
     private string _mode = "list";
     private TimeSpan _pendingSeek = TimeSpan.MinValue;
     // 自己记住音量：MediaPlayer.Volume 在音源还没挂上时读回来可能是 0，
@@ -82,8 +85,8 @@ public sealed class BackgroundMusicService : IDisposable
     public bool HasTracks => _tracks.Count > 0;
     public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
     public bool IsAnalyzing => _graph is not null;
-    public string? CurrentPath => _index >= 0 && _index < _tracks.Count ? _tracks[_index] : null;
-    public string CurrentTitle => CurrentPath is null ? "未选择音乐" : Path.GetFileNameWithoutExtension(CurrentPath);
+    public string? CurrentPath => _remoteUrl ?? (_index >= 0 && _index < _tracks.Count ? _tracks[_index] : null);
+    public string CurrentTitle => _remoteTitle ?? (CurrentPath is null ? "未选择音乐" : Path.GetFileNameWithoutExtension(CurrentPath));
     public double Volume
     {
         get => _volume;
@@ -135,6 +138,7 @@ public sealed class BackgroundMusicService : IDisposable
     public void Configure(IEnumerable<string> tracks, string mode, double volume)
     {
         _tracks.Clear();
+        _remoteTitle = null;
         foreach (var path in tracks.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase))
             _tracks.Add(path);
         _mode = NormalizeMode(mode);
@@ -144,12 +148,62 @@ public sealed class BackgroundMusicService : IDisposable
         Notify();
     }
 
+    /// <summary>
+    /// 直接播一条在线曲目（音乐页搜索出来的直链）。播放器本来就按 URI 取源，
+    /// 这里只是把「曲目」换成一个 URL，并把显示用的标题单独记下来。
+    /// </summary>
+    public void PlayRemote(string url, string? title, TimeSpan startAt = default)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        // 关键：绝不能在这里改 _tracks / _index —— 它们是「本地曲库」。
+        // 旧实现把 _tracks 换成只含这一个在线地址、_index 归零，于是放完在线歌再点本地曲目时，
+        // PlayIndex 会 clamp 到 0，把本地那首「换成」那首在线歌重放（用户报的 bug）。
+        _remoteTitle = string.IsNullOrWhiteSpace(title) ? null : title;
+        _remoteUrl = url;
+        _pendingSeek = startAt > TimeSpan.Zero ? startAt : TimeSpan.MinValue;
+        PlaySource(url, true);
+        Notify();
+    }
+
+
+
+    /// <summary>当前放的是在线/缓存曲目（不是本地曲库里的文件）。</summary>
+    public bool IsRemote => _remoteUrl is not null;
+
+    /// <summary>当前在线曲目的播放地址（缓存命中时是本地文件路径）。</summary>
+    public string? RemoteUrl => _remoteUrl;
     public void PlayIndex(int index, bool autoplay = true, TimeSpan startAt = default)
     {
         if (_tracks.Count == 0) return;
+        // 从在线曲目切回本地曲库：清掉在线标记，否则界面与「上次播放」仍认为在放那首在线歌。
+        _remoteUrl = null;
+        _remoteTitle = null;
         _index = Math.Clamp(index, 0, _tracks.Count - 1);
         _pendingSeek = startAt > TimeSpan.Zero ? startAt : TimeSpan.MinValue;
         PlayCurrent(autoplay);
+    }
+
+    /// <summary>按明确地址播放（在线直链或缓存文件），不碰本地曲库列表。</summary>
+    private void PlaySource(string path, bool autoplay)
+    {
+        try
+        {
+            _player.Source = MediaSource.CreateFromUri(new Uri(path));
+            if (autoplay)
+            {
+                _player.Play();
+                _ = StartAnalyzerAsync(path);
+            }
+            else
+            {
+                StopAnalyzer();
+            }
+            Notify();
+        }
+        catch (Exception ex)
+        {
+            NovaLink.Lumen.Services.AppLog.Warn("music", "播放失败：" + path + " · " + ex.Message);
+        }
     }
 
     /// <summary>媒体源就绪后再把「上次听到的位置」补上；没有待跳转位置时什么也不做。</summary>
@@ -184,11 +238,20 @@ public sealed class BackgroundMusicService : IDisposable
         catch { }
         StopAnalyzer();
         _index = -1;
+        _remoteUrl = null;
+        _remoteTitle = null;
         Notify();
     }
 
     public void Toggle()
     {
+        if (_remoteUrl is not null)
+        {
+            // 正在放的是在线/缓存曲目：只切播放状态，不要回落到本地曲库。
+            if (IsPlaying) { _player.Pause(); PauseAnalyzer(); } else { _player.Play(); ResumeAnalyzer(); }
+            Notify();
+            return;
+        }
         if (_tracks.Count == 0) return;
         if (_index < 0) { PlayIndex(0); return; }
         if (IsPlaying)
@@ -204,8 +267,19 @@ public sealed class BackgroundMusicService : IDisposable
         Notify();
     }
 
+    /// <summary>暂停（恢复上次曲目但不要一启动就响时用）。</summary>
+    public void Pause()
+    {
+        if (_tracks.Count == 0 && _remoteUrl is null) return;
+        _player.Pause();
+        PauseAnalyzer();
+        Notify();
+    }
+
     public void Next(bool fromUser = true)
     {
+        _remoteUrl = null;
+        _remoteTitle = null;
         if (_tracks.Count == 0) return;
         if (_mode == "shuffle" && _tracks.Count > 1)
         {
@@ -222,6 +296,8 @@ public sealed class BackgroundMusicService : IDisposable
 
     public void Previous()
     {
+        _remoteUrl = null;
+        _remoteTitle = null;
         if (_tracks.Count == 0) return;
         if (_mode == "shuffle" && _tracks.Count > 1)
         {
