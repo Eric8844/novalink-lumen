@@ -90,11 +90,11 @@ archives/
 ## 3. 构建自包含版本
 
 ```powershell
-# 测试版（不写通道时默认 Preview）
+# 正式版（不写通道时默认 Stable）
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
-# 正式版：显式传通道（build.ps1 会把 -Channel 透传给 dotnet publish 与安装器）
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Channel Stable
+# 测试版：显式传通道（build.ps1 会把 -Channel 透传给 dotnet publish 与安装器）
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Channel Preview
 
 # 也可以手写 publish（通道参数必须带上）
 dotnet publish src/NovaLink.Lumen/NovaLink.Lumen.csproj -c Release -r win-x64 --self-contained true `
@@ -102,7 +102,7 @@ dotnet publish src/NovaLink.Lumen/NovaLink.Lumen.csproj -c Release -r win-x64 --
 makensis installer/installer.nsi
 ```
 
-> **通道是编译期写死的**：`NovaLinkChannel` 不传时默认 `Preview`。这个属性必须在**两个工程**里都成立 —— `src/NovaLink.Lumen/NovaLink.Lumen.csproj`（UI/启动器版本号）与 `src/NovaLink.Lumen.Services/NovaLink.Lumen.Services.csproj`（`LauncherChannelInfo` 就住在 Services 里，用 `#if NOVALINK_PREVIEW` 判断通道）。只改 App 工程会让更新器永远按正式版仓库检查，测试版收不到自己的更新。正式发版**必须**显式传 `-p:NovaLinkChannel=Stable`。测试版流程见 6.1。
+> **通道是编译期写死的**：`NovaLinkChannel` 不传时默认 `Stable`。这个属性必须在**两个工程**里都成立 —— `src/NovaLink.Lumen/NovaLink.Lumen.csproj`（UI/启动器版本号）与 `src/NovaLink.Lumen.Services/NovaLink.Lumen.Services.csproj`（`LauncherChannelInfo` 就住在 Services 里，用 `#if NOVALINK_PREVIEW` 判断通道）。只改 App 工程会让更新器按错误的通道过滤更新。正式发版不需要额外参数，测试版必须显式传 `-Channel Preview`。两个通道**共用同一个发布仓**，靠 tag 区分。
 
 > **脚本同步状态（1.5.0 起）**：`scripts/build.ps1` 已支持 `-Channel Preview|Stable`、`-NsisPath`、`-SkipArchiveCheck`，并按 `dist\NovaLinkLumen-WinUI-Setup-<版本>.exe` 交叉校验产品版本、打印 SHA256；`scripts/archive-release.ps1` 已适配新产物名（并保留旧名回退，方便归档 1.4.0/1.4.1）；`scripts/bump-version.ps1` 白名单 17 条、共 32 处。`-NsisPath` 本机示例：`"D:\AI service\NovaLink-Lumen-WinUI\tools\nsis\Bin\makensis.exe"`（NSIS 3.13；3.0.4.1 编 250 MB 数据会报 `Internal compiler error #12345: error creating mmap`）。
 
@@ -438,20 +438,18 @@ Get-FileHash dist/NovaLinkLumen-WinUI-Setup-<版本>.exe -Algorithm SHA256
 
 ### 6.1 测试版（Preview）发布流程
 
-测试版和正式版是同一套代码的两个通道，**通道在编译期就写死**，运行期无法切换或伪造：
+> **已停用（2026-11-29）**：测试版仓库 `Eric8844/novalink-lumen-preview` 已并入发布仓，现在只保留「源码仓 `Eric8844/novalink-lumen` + 发布仓 `Eric8844/novalink-lumen-releases`」两个仓库。
 
-- 构建测试版：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1` 即可（未指定通道时默认 `Preview`）；要显式写出通道就用 `dotnet publish ... -p:NovaLinkChannel=Preview`。
-- 构建正式版：**必须**显式指定通道：`scripts\build.ps1 -Channel Stable`，或手写 `dotnet publish ... -p:NovaLinkChannel=Stable`。默认（不传）编出来的是测试版。
-- 产物：`dist\NovaLinkLumen-WinUI-Setup-<版本>.exe`，例如 `NovaLinkLumen-WinUI-Setup-1.5.2.exe`。两个通道文件名规则相同，靠发布到哪个仓库区分。
-- 发布仓库：`Eric8844/novalink-lumen-preview`。该仓库**只放安装包、更新日志与说明，不推送源码**。
-- tag：`v1.5.2-preview.1`，后续递增 `-preview.2`、`-preview.3`；正式版是纯数字 `v1.5.2`。
-- 资产：只上传一份 `NovaLinkLumen-WinUI-Setup-1.5.2.exe` 即可（新命名天然含 `WinUI` 与 `-Setup-1.5.2`，能通过更新器的资产过滤），不再需要 v1.4.x 时代的双份改名。
-- Release 说明写清：本版包含什么、已知问题、SHA256。
-- **不要勾「Set as a pre-release」**：更新器用的是 `releases/latest` 接口（`src/NovaLink.Lumen.Services/Updates/UpdateService.cs:30-31`），GitHub 的 latest 不返回标记为 pre-release 的 Release。测试版与正式版靠**仓库 + tag** 区分，不需要 pre-release 标记。
-- 客户端行为以 `src/NovaLink.Lumen.Services/Updates/LauncherChannel.cs`（通道常量与仓库地址）与 `UpdateService`（标签过滤：测试版只接受 `-preview` / `-beta` / `-rc`，正式版只接受纯数字）为准；跨通道的 Release 会被直接忽略并写一条 `[updates] 忽略跨通道更新：…` 日志。
-- 预览版序号比较用**入口程序集**的 `InformationalVersion`（`Assembly.GetEntryAssembly()`）：App 工程的 `<InformationalVersion>1.5.2-preview.N` 才是真源，Services 程序集不带这个后缀。
+测试版仍然是同一套代码的另一个编译通道，**通道在编译期写死**，运行期无法切换或伪造：
 
-**注意**：产物的 SHA256 会写进 Release 说明，重建一次安装包就要同步改一次；`releases/latest/download/<资产名>` 是客户端更新器的唯一下载入口，重传资产后要 HEAD 一次确认字节数一致。
+- 构建测试版：`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Channel Preview`（不写 `-Channel` 时默认 `Stable`，编出来的就是正式版）。
+- 产物：`dist\NovaLinkLumen-WinUI-Setup-<版本>.exe`，两个通道文件名规则相同。
+- 发布仓库：与正式版相同，都是 `Eric8844/novalink-lumen-releases`；**不推送源码**。
+- tag：测试版 `v1.5.2-preview.1`、`-preview.2`…；正式版纯数字 `v1.5.2`。
+- 资产：只上传一份 `NovaLinkLumen-WinUI-Setup-<版本>.exe`。
+- **不要勾「Set as a pre-release」**：更新器用 `releases/latest`，GitHub 的 latest 不返回 pre-release。两个通道靠 **tag 后缀**区分，不靠标记。
+- 客户端行为以 `src/NovaLink.Lumen.Services/Updates/LauncherChannel.cs` 与 `UpdateService` 为准（测试版只接受 `-preview` / `-beta` / `-rc`，正式版只接受纯数字；跨通道 Release 会被忽略并写 `[updates] 忽略跨通道更新：…`）。
+
 
 ### 6.2 发版记录（Release 台账）
 

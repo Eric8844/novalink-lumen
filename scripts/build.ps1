@@ -2,7 +2,7 @@
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 #   可选：-Channel Stable|Preview   发布通道，默认 Stable（正式版）。
 #          正式版产出 1.5.0 的包，走正式版仓库（novalink-lumen-releases）；
-#          测试版显式写 -Channel Preview，产出 1.5.0 Preview 的包，走测试版仓库（novalink-lumen-preview）。
+#          测试版显式写 -Channel Preview，产出 Preview 包；2026-11-29 起测试版仓库已停用，两个通道都发 novalink-lumen-releases。
 #   可选：-SkipArchiveCheck        跳过“上一版本已归档”闸门（CI 无 archives/ 时用；本地发版必须走完整流程）
 #   可选：-NsisPath <makensis.exe> 显式指定 NSIS（等价于设置环境变量 NOVALINK_NSIS）
 #

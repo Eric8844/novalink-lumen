@@ -1,3 +1,4 @@
+> **已停用（2026-11-29）**：测试版仓库 `novalink-lumen-preview` 已并入发布仓 `Eric8844/novalink-lumen-releases`，现在只保留「源码仓 + 发布仓」两个仓库。测试版仍可用 `-Channel Preview` 构建，但安装包与更新日志统一发到发布仓，tag 用 `-preview.N` 区分。日常发版看 [docs/PUBLISHING.md](PUBLISHING.md)。
 # 测试版（Preview）说明
 
 > 一句话：测试版是**同一个启动器**的提前体验通道，装的是 `1.5.0 Preview`，更新只来自测试版仓库；正式版和测试版不会互相把对方覆盖成另一个通道。
@@ -15,7 +16,7 @@
 |---|---|---|
 | 版本示例 | `1.5.0` | `1.5.0 Preview`（内部 `1.5.0-preview.1`） |
 | 安装包文件名 | `NovaLinkLumen-WinUI-Setup-1.5.0.exe` | 同名规则（按版本号命名，不区分通道） |
-| 更新来源仓库 | `Eric8844/novalink-lumen-releases` | `Eric8844/novalink-lumen-preview` |
+| 更新来源仓库 | `Eric8844/novalink-lumen-releases` | 与正式版相同的 `Eric8844/novalink-lumen-releases`（原测试版仓库已停用） |
 | 接受的 Release 标签 | 纯数字，如 `v1.5.0` | 带 `-preview` / `-beta` / `-rc`，如 `v1.5.0-preview.1` |
 | 用户数据 | `%LOCALAPPDATA%\NovaLink Lumen\LauncherData` | **同一目录，完全沿用** |
 
@@ -25,7 +26,7 @@
 
 ## 3. 下载与安装包命名
 
-- 测试版安装包固定发布在 GitHub 仓库 `Eric8844/novalink-lumen-preview` 的 Releases 里。
+- 测试版安装包固定发布在 GitHub 仓库 `Eric8844/novalink-lumen-releases` 的 Releases 里（与原预览仓合并后，靠 tag 的 `-preview.N` 后缀区分）。
 - 文件名：`NovaLinkLumen-WinUI-Setup-1.5.0.exe`（按版本号命名；同一版本不同通道文件名相同，但只在各自仓库提供）。
 - 该仓库**只提供安装包、更新日志和说明，不包含源代码**，也不是开源发布渠道；仓库里的 Release 说明会写清本版包含什么、已知问题。
 - 安装方式与正式版一致：双击安装包装到默认目录，已有的账户与实例自动沿用。
@@ -34,7 +35,7 @@
 
 通道在**编译时**就写死了，运行时无法被篡改，也不会因为装了什么而改变：
 
-1. 测试版安装包在编译时带上 `NOVALINK_PREVIEW` 常量，更新检查只请求 `Eric8844/novalink-lumen-preview`；
+1. 测试版安装包在编译时带上 `NOVALINK_PREVIEW` 常量，更新检查请求 `Eric8844/novalink-lumen-releases`，但只接受带 `-preview` / `-beta` / `-rc` 的 tag；
 2. 正式版安装包不带该常量，只请求 `Eric8844/novalink-lumen-releases`；
 3. 测试版只接受标签里带 `-preview` / `-beta` / `-rc` 的 Release，正式版只接受纯数字标签；不匹配的 Release 会被**直接忽略**并写一条 `updates` 日志；
 4. 因此：**测试版收不到正式版更新，正式版也收不到测试版更新**；两个通道不会互相覆盖。

@@ -46,10 +46,9 @@ public static class LauncherChannelInfo
     public static string ChannelLabel => IsPreview ? "测试版" : "正式版";
 
     /// <summary>
-    /// 更新源仓库（owner/name）。测试版与正式版各一个仓库，互不交叉：
-    /// 测试版仓库只放 pre-release 安装包与更新日志，正式版仓库只放正式版。
+    /// 更新源仓库（owner/name）。2026-11-29 起只保留「源码仓 + 发布仓」两个仓库，
+    /// 测试版仓库 novalink-lumen-preview 已停用，测试版构建也回落到发布仓；
+    /// 标签过滤仍按通道走，所以测试版不会把正式版当成自己的更新。
     /// </summary>
-    public static string Repository => IsPreview
-        ? "Eric8844/novalink-lumen-preview"
-        : "Eric8844/novalink-lumen-releases";
+    public static string Repository => "Eric8844/novalink-lumen-releases";
 }
